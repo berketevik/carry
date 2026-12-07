@@ -5844,7 +5844,6 @@ let TR: [String: String] = [
     "Search your knowledge": "Notlarınızda arayın",
     "Try a real question and inspect the passages your assistant will receive.": "Gerçek bir soru deneyin ve asistanınızın alacağı pasajları inceleyin.",
     "Ask a question in Turkish or English": "Türkçe ya da İngilizce bir soru yazın",
-    "judged by %@": "değerlendiren: %@",
     "%@ candidates rejected": "%@ aday elendi",
     "No sufficiently relevant evidence found. Try a more specific question or check the included files.": "Bu soruyla yeterince ilgili bir not bulunamadı. Daha belirli bir soru deneyin.",
     "The index is not ready yet. Check the background task status.": "Arama henüz hazır değil; Carry notlarınızı tarıyor. Biraz sonra tekrar deneyin.",
