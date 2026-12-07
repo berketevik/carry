@@ -78,22 +78,11 @@ ASSISTANT_RANKED = dict(reranker='off', top_k=12, max_chars=16000, vector_min_sc
 KEYWORD_ASSISTANT = dict(reranker='off', top_k=8, max_chars=10000, vector_min_score=-1.0)
 
 
-# keyword_assistant plus TypeSafe Jev judging every recall in about half a second:
-# no model on this Mac and no small-model subagent turn. Needs a TypeSafe API key
-# (Keychain or TYPESAFE_API_KEY); without it recall returns unjudged candidates.
-KEYWORD_JEV = dict(KEYWORD_ASSISTANT, reranker='jev', reranker_min_score=0.5)
-
-
-# Measured best on the 45-case evaluation (hit@1 34/36, MRR 0.958): multilingual
-# embeddinggemma through Ollama (~0.7 GB while loaded, unloads when idle) plus Jev.
-SEMANTIC_JEV = dict(reranker='jev', reranker_min_score=0.5, top_k=8, max_chars=10000, vector_min_score=-1.0)
 SEMANTIC_ASSISTANT = ASSISTANT_RANKED
-SEARCH_PRESETS = {(False, 'assistant'): 'keyword_assistant', (False, 'jev'): 'keyword_jev',
-                  (True, 'assistant'): 'semantic_assistant', (True, 'jev'): 'semantic_jev'}
 
 
-def search_preset(semantic, judge):
-    return SEARCH_PRESETS[(bool(semantic), 'jev' if judge == 'jev' else 'assistant')]
+def search_preset(semantic):
+    return 'semantic_assistant' if semantic else 'keyword_assistant'
 
 
 def semantic_engine():
@@ -126,20 +115,12 @@ def setup(workspace, model):
             replace(current, embedding=config, retrieval=replace(current.retrieval, reranker='off')).save()
         job_progress(workspace, stage='model_ready', model=model)
         return dict(model='embeddinggemma', engine='llama', available=True)
-    if model in ('semantic_jev', 'semantic_assistant'):
+    if model == 'semantic_assistant':
         setup(workspace, semantic_engine())
-        extra = SEMANTIC_JEV if model == 'semantic_jev' else SEMANTIC_ASSISTANT
         with writer_lock(workspace):
             current = Workspace.load(workspace.state_dir)
-            replace(current, retrieval=replace(current.retrieval, **extra)).save()
-        return dict(model='embeddinggemma', reranker=extra['reranker'], ranking='jev' if model == 'semantic_jev' else 'assistant', available=True)
-    if model == 'keyword_jev':
-        with writer_lock(workspace):
-            current = Workspace.load(workspace.state_dir)
-            replace(current, embedding=replace(current.embedding, provider='hashing'),
-                    retrieval=replace(current.retrieval, **KEYWORD_JEV)).save()
-        job_progress(workspace, stage='model_ready', model=model)
-        return dict(model=None, reranker='jev', ranking='jev', available=True)
+            replace(current, retrieval=replace(current.retrieval, **SEMANTIC_ASSISTANT)).save()
+        return dict(model='embeddinggemma', reranker=SEMANTIC_ASSISTANT['reranker'], ranking='assistant', available=True)
     if model == 'keyword_assistant':
         with writer_lock(workspace):
             current = Workspace.load(workspace.state_dir)

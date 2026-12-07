@@ -523,9 +523,7 @@ def overview(ws, source_id):
 
 PRESET_LABELS = {
     'keyword_assistant': 'Keyword search · your assistant checks',
-    'keyword_jev': 'Keyword search · Jev judges',
     'semantic_assistant': 'Semantic search · your assistant checks',
-    'semantic_jev': 'Semantic search · Jev judges',
     'custom': 'Custom configuration',
 }
 EMBEDDING_ONLY = ('qwen3-embedding:0.6b', 'nomic-embed-text')
@@ -539,26 +537,21 @@ SOURCE_FIELDS = ('writable', 'exclude')
 
 def current_preset(ws):
     semantic = ws.embedding.provider != 'hashing'
-    judge = 'jev' if ws.retrieval.reranker == 'jev' else 'assistant'
     if ws.retrieval.reranker == 'cross':
         return 'accurate_multilingual'
     if semantic and ws.embedding.model != 'embeddinggemma':
-        return ws.embedding.model if ws.embedding.model in EMBEDDING_ONLY and judge == 'assistant' else 'custom'
-    return ('semantic_' if semantic else 'keyword_') + judge
+        return ws.embedding.model if ws.embedding.model in EMBEDDING_ONLY else 'custom'
+    return ('semantic_' if semantic else 'keyword_') + 'assistant'
 
 
 def settings(ws):
-    from . import harvest, jev
-    try:
-        key = bool(jev.api_key())
-    except Exception:
-        key = False
+    from . import harvest
     preset = current_preset(ws)
     return dict(preset=preset, preset_label=PRESET_LABELS.get(preset, preset),
                 embedding=ws.embedding.to_json(), retrieval=ws.retrieval.to_json(),
                 limits={k: dict(min=lo, max=hi) for k, (_, lo, hi) in RETRIEVAL_FIELDS.items() if lo is not None},
                 sources=[s.to_json() | dict(root_available=Path(s.root).expanduser().exists()) for s in ws.sources],
-                jev_key=key, schedule=schedule_for(ws), default_vault=default_vault(ws),
+                schedule=schedule_for(ws), default_vault=default_vault(ws),
                 draft_language=harvest.draft_language(ws, _vault_root(ws)),
                 state_dir=str(ws.state_dir))
 

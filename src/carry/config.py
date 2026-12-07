@@ -40,8 +40,7 @@ class SourceConfig:
     exclude: tuple = ()
     # Opt-in to sharing approved items into this GitHub source's inbox (share.py); off when empty.
     share: dict = field(default_factory=dict)
-    # No longer used: Jev, when chosen, judges every source (secret notes excepted).
-    # Kept so older workspace files still load.
+    # No longer used. Kept so older workspace files still load.
     external_judge: bool = True
 
     def validate(self):
@@ -115,10 +114,9 @@ class RetrievalConfig:
     top_k: int = 6
     max_chars: int = 7000
     max_per_document: int = 2
-    reranker: str = "off"            # off | cross | jev (TypeSafe API, opt-in)
+    reranker: str = "off"            # off | cross
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
     reranker_min_score: float = -4.0
-    judge_model: str = "jev-1.13.0"  # pinned: jev-latest may change behaviour without a code change
     vector_min_score: float = 0.45
     auto_refresh: bool = True
     refresh_seconds: int = 60
@@ -128,9 +126,21 @@ class RetrievalConfig:
         return {f: getattr(self, f) for f in self.__dataclass_fields__}
 
     @staticmethod
+    def normalise(data):
+        """Retrieval settings as saved by an older version: the online judge is gone, so
+        `reranker: jev` becomes `off` (with its relevance threshold) and `judge_model` is dropped."""
+        if not isinstance(data, dict):
+            return data
+        data = {k: v for k, v in data.items() if k != "judge_model"}
+        if data.get("reranker") == "jev":
+            data["reranker"] = "off"
+            data.pop("reranker_min_score", None)
+        return data
+
+    @staticmethod
     def from_json(data):
-        return RetrievalConfig(**{k: v for k, v in (data or {}).items()
-                                  if k in RetrievalConfig.__dataclass_fields__})
+        data = RetrievalConfig.normalise(data or {})
+        return RetrievalConfig(**{k: v for k, v in data.items() if k in RetrievalConfig.__dataclass_fields__})
 
 
 @dataclass(frozen=True)
@@ -213,7 +223,7 @@ class Workspace:
                 if is_contained(other, root) or is_contained(root, other):
                     raise WorkspaceError("nested_source_roots")
             roots.append(root)
-        if self.retrieval.reranker not in ("off", "cross", "jev"):
+        if self.retrieval.reranker not in ("off", "cross"):
             raise WorkspaceError("invalid_reranker")
         if not -1 <= self.retrieval.vector_min_score <= 1:
             raise WorkspaceError("invalid_vector_threshold")

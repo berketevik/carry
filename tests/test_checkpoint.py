@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import _support  # noqa: F401
-from carry import cli, harvest, jev, vault, vaultview
+from carry import cli, harvest, vault, vaultview
 from carry.config import Workspace
 from carry.errors import CarryError
 from carry.markdown import parse_frontmatter
@@ -48,9 +48,8 @@ class CheckpointTest(unittest.TestCase):
         vault.apply(vault.plan(self.root, language='English', workspace=self.base / 'ws', attach=False), git=False)
         self.ws = Workspace.load(self.base / 'ws')
         self.project = harvest.claude_project_dir(self.root); self.project.mkdir(parents=True)
-        for p in (patch.object(harvest, 'ask_agent', side_effect=CarryError('no_agent_in_tests')),
-                  patch.object(jev, 'api_key', return_value=None)):
-            p.start(); self.addCleanup(p.stop)
+        p = patch.object(harvest, 'ask_agent', side_effect=CarryError('no_agent_in_tests'))
+        p.start(); self.addCleanup(p.stop)
 
     def thread(self, name, n, lines=None, age=0):
         lines = lines if lines is not None else []

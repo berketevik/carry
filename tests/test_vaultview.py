@@ -278,8 +278,6 @@ class LinksAndWorkspaceTest(unittest.TestCase):
         from dataclasses import replace
         ws = replace(self.ws, embedding=EmbeddingConfig(provider='ollama', model='qwen3-embedding:0.6b'))
         self.assertEqual(vaultview.current_preset(ws), 'qwen3-embedding:0.6b')
-        ws = replace(ws, retrieval=replace(ws.retrieval, reranker='jev'))
-        self.assertEqual(vaultview.current_preset(ws), 'custom')
 
     def test_harvest_targets_only_this_workspaces_sources(self):
         from carry.desktop import harvest_vault

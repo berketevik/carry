@@ -154,7 +154,7 @@ def _candidates(workspace, query, con, limit, source_ids=None, diagnostics=None,
         if not query_vector or not all(math.isfinite(x) for x in query_vector):
             raise ProviderUnavailable("invalid_query_embedding")
         vector = _cosine_ranking(rows, query_vector, retrieval.branch_candidates,
-                                 (-1.0 if retrieval.reranker in ("cross", "jev") else retrieval.vector_min_score) if provider.semantic else 0.01, vector_scores)
+                                 (-1.0 if retrieval.reranker == "cross" else retrieval.vector_min_score) if provider.semantic else 0.01, vector_scores)
         if not provider.semantic:
             vector = [cid for cid in vector if cid in lexical]
         diagnostics["semantic"] = bool(provider.semantic)
@@ -180,7 +180,7 @@ MAX_EXTRA_QUERIES = 4
 
 
 def is_secret(metadata):
-    """Notes marked secret never go to an external judge."""
+    """Notes marked secret are never handed to the owner's assistant to compare."""
     return str((metadata or {}).get("sensitivity", "")).lower() == "secret"
 
 
@@ -193,13 +193,7 @@ def is_pending_digest(metadata):
     return okf.is_recap(metadata) and okf.is_draft(metadata)
 
 
-def _local_only(workspace, files, row):
-    """Passages an external judge must never see: notes marked secret. With Jev chosen,
-    every other passage may be sent; without it nothing is sent at all."""
-    return is_secret((files or {}).get((row["source_id"], row["path"]), {}).get("metadata"))
-
-
-def search(workspace, query, con, limit, source_ids=None, diagnostics=None, eligible=None, queries=(), files=None):
+def search(workspace, query, con, limit, source_ids=None, diagnostics=None, eligible=None, queries=()):
     """Candidates for the query, pooled with those of the caller's keyword variants, then judged
     once against the original question."""
     candidates = _candidates(workspace, query, con, limit, source_ids, diagnostics, eligible)
@@ -214,15 +208,8 @@ def search(workspace, query, con, limit, source_ids=None, diagnostics=None, elig
         candidates = candidates[:max(limit, POOL_MAX)]
         diagnostics["query_variants"] = len(extra)
     # Do not call a lexical overlap a verified answer; final grounding remains
-    # the assistant's responsibility. A configured judge (cross encoder or Jev) adds a gate.
+    # the assistant's responsibility. A configured cross encoder adds a gate.
     from .rerank import rerank
-    if workspace.retrieval.reranker == "jev":
-        held = [r for r in candidates if _local_only(workspace, files, r)]
-        if held:
-            diagnostics["local_only_unjudged"] = len(held)
-            sent = [r for r in candidates if not _local_only(workspace, files, r)]
-            judged = rerank(query, sent, workspace.retrieval, diagnostics) if sent else []
-            return judged + [dict(r, judged=False) for r in held]
     return rerank(query, candidates, workspace.retrieval, diagnostics)
 
 
@@ -491,7 +478,7 @@ def recall(workspace, query, source_ids=None, budget=None, include_history=False
             if frame is None:
                 candidates = search(workspace, query, con, limits['top_k'] * 3,
                                     source_ids=source_ids, diagnostics=diagnostics, eligible=eligible,
-                                    queries=queries or (), files=files)
+                                    queries=queries or ())
             else:
                 # A named time: only passages dated inside it may answer.
                 dated = _dated_rows(con, eligible, files, frame, history)
@@ -507,12 +494,12 @@ def recall(workspace, query, source_ids=None, budget=None, include_history=False
                     if in_range:
                         found = search(workspace, frame.residual, con, limits['top_k'] * 3,
                                        source_ids=source_ids, diagnostics=diagnostics, eligible=in_range,
-                                       queries=queries or (), files=files)
+                                       queries=queries or ())
                         inside = [dict(r, date=dated_ids[r["id"]], in_range=True) for r in found if r["id"] in dated_ids]
                     outside_diag = {"warnings": []}
                     outside = search(workspace, query, con, limits['top_k'] * 3, source_ids=source_ids,
                                      diagnostics=outside_diag if inside else diagnostics, eligible=eligible,
-                                     queries=queries or (), files=files)
+                                     queries=queries or ())
                     seen = {r["id"] for r in inside}
                     candidates = inside + [dict(r, in_range=False) for r in outside if r["id"] not in seen]
                     diagnostics["timeframe"]["inside"] = len(inside)

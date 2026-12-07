@@ -404,11 +404,11 @@ def run(state_dir=None, assume_yes=False, vault_path=None, language=None, animat
         else 'Arama ayarı uygulanıyor'
     try:
         with Spinner(label):
-            models.setup(ws, models.search_preset(semantic, 'assistant'))
+            models.setup(ws, models.search_preset(semantic))
     except CarryError as exc:
         warn(f'Anlamına göre arama açılamadı ({exc}); kelimeye göre aramayla devam ediliyor.')
         semantic = False
-        models.setup(ws, models.search_preset(False, 'assistant'))
+        models.setup(ws, models.search_preset(False))
     ok('Anlamına göre arama açık.' if semantic else
        'Kelimeye göre arama açık. Anlamına göre aramayı sonra açmak için: carry search --semantic on' if builtin else
        'Kelimeye göre arama açık. Bu bilgisayarda anlamına göre arama için Ollama gerekiyor: '

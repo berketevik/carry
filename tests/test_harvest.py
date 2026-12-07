@@ -11,7 +11,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import _support  # noqa: F401
-from carry import harvest, jev, vault
+from carry import harvest, vault
 from carry.config import Workspace
 from carry.errors import CarryError
 
@@ -38,11 +38,6 @@ class HarvestTest(unittest.TestCase):
         # No test ever reaches a real Claude or Codex: comparison by the assistant is faked where tested.
         agent = patch.object(harvest, 'ask_agent', side_effect=CarryError('no_agent_in_tests')); agent.start(); self.addCleanup(agent.stop)
 
-    def jev_on(self):
-        """Jev chosen as the checker in search: the only case harvest uses it."""
-        from dataclasses import replace
-        self.ws = replace(self.ws, retrieval=replace(self.ws.retrieval, reranker='jev')).save()
-
     def thread(self, name, exchanges, writes=None, age=3600):
         lines = []
         for user, assistant in exchanges:
@@ -61,11 +56,11 @@ class HarvestTest(unittest.TestCase):
 
     def test_thread_with_nothing_to_file_leaves_no_draft(self):
         self.thread('eeee5555', [('Just say ok.', 'ok')])
-        with self.items(), patch.object(jev, 'api_key', return_value=None):
+        with self.items():
             report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
         self.assertEqual((report['harvested'], report['digests']), (1, []))
         self.assertEqual(list((self.root / '+').glob('*harvest*')), [])
-        with self.items() as extract, patch.object(jev, 'api_key', return_value=None):
+        with self.items() as extract:
             harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
         extract.assert_not_called()
 
@@ -73,7 +68,7 @@ class HarvestTest(unittest.TestCase):
         self.thread('aaaa1111', [('We will ship the pilot on 15 October, decided.', 'Noted: the pilot ships on 15 October.')])
         good = dict(type='decision', statement='The pilot ships on 15 October.', exchange=1, quote='ship the pilot on 15 October')
         invented = dict(type='fact', statement='The budget is 1M.', exchange=1, quote='the budget is one million')
-        with self.items(good, invented), patch.object(jev, 'api_key', return_value=None):
+        with self.items(good, invented):
             report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
         self.assertEqual(report['harvested'], 1)
         digest = (self.root / report['digests'][0]).read_text(encoding='utf-8')
@@ -90,71 +85,24 @@ class HarvestTest(unittest.TestCase):
         self.assertIn('\nsession: {', digest)
         self.assertNotIn('\nharvest:', digest)
 
-    def test_assistant_suggestion_is_not_filed_as_the_owners_decision(self):
-        self.thread('bbbb2222', [('What should we do about ECC?', 'I recommend installing only selected skills.')])
-        item = dict(type='decision', statement='Only selected ECC skills will be installed.', exchange=1,
-                    quote='installing only selected skills')
-        scores = dict(supported=0.9, owner_stated=0.06, durable=0.8, withdrawn=0.02)
-        self.jev_on()
-        with self.items(item), patch.object(jev, 'api_key', return_value='k'), \
-                patch.object(harvest, 'verify', return_value=scores), patch.object(harvest, 'compare', return_value=('new', None)):
-            report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
-        digest = (self.root / report['digests'][0]).read_text(encoding='utf-8')
-        self.assertIn("assistant's suggestion or result", digest)
-
     def test_known_items_point_to_the_note_and_conflicts_are_separated(self):
         self.thread('cccc3333', [('The agent now runs model-b and the vault has 445 notes.', 'Recorded both.')])
         a = dict(type='fact', statement='The agent runs model-b.', exchange=1, quote='The agent now runs model-b')
         b = dict(type='fact', statement='The vault has 445 notes.', exchange=1, quote='the vault has 445 notes')
-        verdicts = iter([('conflict', str(self.root / 'notes/Agent.md')), ('known', str(self.root / 'notes/Vault.md'))])
-        self.jev_on()
-        with self.items(a, b), patch.object(jev, 'api_key', return_value='k'), \
-                patch.object(harvest, 'verify', return_value=dict(supported=0.9, owner_stated=0.9, durable=0.9, withdrawn=0.0)), \
-                patch.object(harvest, 'compare', side_effect=lambda *x, **kw: next(verdicts)):
+        verdicts = [('conflict', str(self.root / 'notes/Agent.md')), ('known', str(self.root / 'notes/Vault.md'))]
+        with self.items(a, b), patch.object(harvest, 'agent_compare', return_value=(verdicts, True)):
             report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
         digest = (self.root / report['digests'][0]).read_text(encoding='utf-8')
         self.assertIn('## Conflict candidates (review)', digest)
         self.assertIn('[[Agent]]', digest)
         self.assertIn('## Already recorded', digest)
 
-    def test_an_open_item_already_done_in_the_vault_is_separated(self):
-        self.thread('hhhh8888', [('Run the playground tests later.', 'Not run yet.')])
-        item = dict(type='open_item', statement='The playground tests still need to run.', exchange=1, quote='Run the playground tests later')
-        self.jev_on()
-        with self.items(item), patch.object(jev, 'api_key', return_value='k'), \
-                patch.object(harvest, 'verify', return_value=dict(supported=0.9, owner_stated=0.9, durable=0.9, withdrawn=0.0)), \
-                patch.object(harvest, 'compare', return_value=('resolved', str(self.root / 'log/Tests.md'))):
-            report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
-        digest = (self.root / report['digests'][0]).read_text(encoding='utf-8')
-        self.assertIn('## Apparently done', digest)
-        self.assertNotIn('## New', digest)
-
-    def test_compare_asks_whether_an_open_item_was_done(self):
-        sent = []
-        def fake(body, key, timeout=jev.TIMEOUT):
-            sent.append(body)
-            return dict(answers={k: dict(type='noul', noul=(0.9 if k.endswith(('_done', '_about')) else 0.05)) for k in body['questions']})
-        evidence = dict(evidence=[dict(path='log/Tests.md', text='The playground tests ran via the API.', date='2026-09-29')])
-        with patch('carry.recall.recall', return_value=evidence), patch.object(jev, 'call', side_effect=fake):
-            verdict, match = harvest.compare(dict(type='open_item', statement='Tests pending.', quote='pending'), self.ws, 'k',
-                                             since='2026-09-28')
-        self.assertEqual((verdict, match), ('resolved', 'log/Tests.md'))
-        self.assertIn('p1_done', sent[0]['questions'])
-
-    def test_compare_never_sends_secret_notes_to_jev(self):
-        sent = []
-        def fake(body, key, timeout=jev.TIMEOUT):
-            sent.append(body)
-            return dict(answers={k: dict(type='noul', noul=0.05) for k in body['questions']})
+    def test_the_comparison_never_sees_secret_notes(self):
         evidence = dict(evidence=[dict(path='notes/Keys.md', text='The vault key is hidden here.', metadata=dict(sensitivity='secret')),
                                   dict(path='notes/Plan.md', text='The plan is public.', metadata={})])
-        with patch('carry.recall.recall', return_value=evidence), patch.object(jev, 'call', side_effect=fake):
-            harvest.compare(dict(type='fact', statement='The plan changed.', quote='plan'), self.ws, 'k')
-        self.assertEqual([p['source'] for p in sent[0]['state']['passages'].values()], ['notes/Plan.md'])
-        only_secret = dict(evidence=[evidence['evidence'][0]])
-        with patch('carry.recall.recall', return_value=only_secret), patch.object(jev, 'call', side_effect=fake):
-            self.assertEqual(harvest.compare(dict(type='fact', statement='Key moved.', quote='key'), self.ws, 'k'), ('new', None))
-        self.assertEqual(len(sent), 1)
+        with patch('carry.recall.recall', return_value=evidence):
+            found = harvest.evidence_for(dict(type='fact', statement='The plan changed.', quote='plan'), self.ws)
+        self.assertEqual([x['path'] for x in found], ['notes/Plan.md'])
 
     def test_digest_is_not_served_as_a_note_where_the_inbox_is_indexed(self):
         from dataclasses import replace
@@ -163,7 +111,7 @@ class HarvestTest(unittest.TestCase):
         self.ws = self.ws.with_sources([replace(s, exclude=()) for s in self.ws.sources]).save()
         self.thread('abab1212', [('The pilot ships on 15 October, decided.', 'Noted.')])
         item = dict(type='decision', statement='The pilot ships on 15 October.', exchange=1, quote='pilot ships on 15 October')
-        with self.items(item), patch.object(jev, 'api_key', return_value=None):
+        with self.items(item):
             digest = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)['digests'][0]
         build(self.ws)
         served = lambda **kw: [e['path'] for e in recall(self.ws, 'pilot ships 15 October', **kw).get('evidence', [])]
@@ -173,38 +121,6 @@ class HarvestTest(unittest.TestCase):
         path.write_text(path.read_text(encoding='utf-8').replace('status: draft\n', 'status: stable\n'), encoding='utf-8')
         build(self.ws)
         self.assertIn(digest, served())
-
-    def closing(self, passages, answers, since='2026-09-28'):
-        """compare() on an open item with fixed passages and fixed Jev answers {(passage, question): p}."""
-        def fake(body, key, timeout=jev.TIMEOUT):
-            return dict(answers={k: dict(type='noul', noul=answers.get(tuple(k.split('_', 1)), 0.05)) for k in body['questions']})
-        with patch('carry.recall.recall', return_value=dict(evidence=passages)), patch.object(jev, 'call', side_effect=fake):
-            return harvest.compare(dict(type='open_item', statement='Signing is not done.', quote='not signed'), self.ws, 'k', since=since)
-
-    def test_a_conflict_keeps_the_contradicting_passage_in_the_digest(self):
-        def fake(body, key, timeout=jev.TIMEOUT):
-            return dict(answers={k: dict(type='noul', noul=(0.9 if k in ('p2_contra', 'p2_real') else 0.05)) for k in body['questions']})
-        passages = [dict(path='notes/A.md', text='Unrelated.'), dict(path='notes/Mac mini.md', text='The Mac mini has   8 GB.')]
-        item = dict(type='fact', statement='The Mac mini has 16 GB.', quote='16 GB')
-        with patch('carry.recall.recall', return_value=dict(evidence=passages)), patch.object(jev, 'call', side_effect=fake):
-            self.assertEqual(harvest.compare(item, self.ws, 'k'), ('conflict', 'notes/Mac mini.md'))
-        self.assertEqual(item['match_text'], 'The Mac mini has 8 GB.')
-
-    def test_a_contradiction_that_is_not_a_real_conflict_stays_new_with_the_note_related(self):
-        sent = []
-        def fake(body, key, timeout=jev.TIMEOUT):
-            sent.append(body)
-            return dict(answers={k: dict(type='noul', noul=(0.9 if k == 'p1_contra' else 0.3 if k == 'p1_real' else 0.05)) for k in body['questions']})
-        passages = [dict(path='log/2026-09-14 — Pilot.md', text='Output: internal-pilot.zip', date='2026-09-14', metadata=dict(type='output'))]
-        item = dict(type='preference', statement="Say 'pilot', not 'internal pilot'.", quote='pilot')
-        with patch('carry.recall.recall', return_value=dict(evidence=passages)), patch.object(jev, 'call', side_effect=fake):
-            self.assertEqual(harvest.compare(item, self.ws, 'k', since='2026-09-27'), ('new', 'log/2026-09-14 — Pilot.md'))
-        self.assertTrue(item['related'])
-        self.assertEqual(item['match_text'], 'Output: internal-pilot.zip')
-        seen = sent[0]['state']['passages']['p1']
-        self.assertEqual((seen['date'], seen['type']), ('2026-09-14', 'output'))
-        self.assertNotIn('kind', seen)
-        self.assertIn('p1_real', sent[0]['questions'])
 
     def agent_case(self, answers, passages=None):
         items = [dict(type='fact', statement='The Mac mini has 16 GB.', quote='16 GB', at='2026-09-28'),
@@ -220,7 +136,7 @@ class HarvestTest(unittest.TestCase):
         with patch.object(harvest, 'evidence_for', return_value=passages), patch.object(harvest, 'ask_agent', side_effect=fake):
             return items, harvest.agent_compare(items, self.ws, 'claude:sonnet', 'English'), sent
 
-    def test_the_assistant_compares_when_jev_is_off_and_code_checks_its_answers(self):
+    def test_the_assistant_compares_and_code_checks_its_answers(self):
         answers = [dict(case=1, verdict='conflict', passage='p1', why='The note says 8 GB for the same Mac.'),
                    dict(case=2, verdict='known', passage='p9'),        # no such passage: ignored
                    dict(case=3, verdict='resolved', passage='p1'),     # the assistant never closes an item
@@ -238,61 +154,16 @@ class HarvestTest(unittest.TestCase):
         self.assertFalse(ran)
         self.assertEqual(verdicts, [('new', None)] * 3)
 
-    def test_a_harvest_without_jev_is_compared_by_the_assistant(self):
+    def test_a_harvest_is_compared_by_the_assistant(self):
         self.thread('mmmm2222', [('The Mac mini has 16 GB now.', 'Noted.')])
         item = dict(type='fact', statement='The Mac mini has 16 GB.', exchange=1, quote='Mac mini has 16 GB')
-        with self.items(item), patch.object(jev, 'api_key', return_value=None), \
+        with self.items(item), \
                 patch.object(harvest, 'agent_compare', return_value=([('conflict', str(self.root / 'notes/Mac mini.md'))], True)) as agent:
             digest = (self.root / harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)['digests'][0]).read_text(encoding='utf-8')
         agent.assert_called_once()
         self.assertIn('"judge": "agent"', digest)
         self.assertIn('## Conflict candidates', digest)
-        self.assertNotIn('neither Jev nor your assistant', digest)
-
-    def test_an_older_or_undated_passage_cannot_close_an_open_item(self):
-        shelved = dict(path='notes/Plan.md', text='The signed pilot was shelved.', date='2026-09-18')
-        self.assertEqual(self.closing([shelved], {('p1', 'dropped'): 0.9}), ('new', None))
-        undated = dict(path='notes/Plan.md', text='Signing done.')
-        self.assertEqual(self.closing([undated], {('p1', 'done'): 0.9}), ('new', None))
-        self.assertEqual(self.closing([dict(undated, date='2026-09-30')], {('p1', 'done'): 0.9}, since=None), ('new', None))
-
-    def test_dropped_is_not_done_and_a_newer_still_open_passage_keeps_it_open(self):
-        dropped = dict(path='log/Drop.md', text='We no longer sign the app.', date='2026-09-29')
-        self.assertEqual(self.closing([dropped], {('p1', 'dropped'): 0.9, ('p1', 'about'): 0.9}), ('dropped', 'log/Drop.md'))
-        self.assertEqual(self.closing([dropped], {('p1', 'dropped'): 0.9}), ('new', None))  # not about this task
-        self.assertEqual(self.closing([dropped], {('p1', 'dropped'): 0.6, ('p1', 'about'): 0.9}), ('new', None))  # unsure
-        done = dict(path='log/Done.md', text='Notarized.', date='2026-09-29')
-        still = dict(path='log/Later.md', text='Signing is still open.', date='2026-09-30')
-        self.assertEqual(self.closing([done, still], {('p1', 'done'): 0.9, ('p1', 'about'): 0.9, ('p2', 'open'): 0.9}), ('new', None))
-        older = dict(still, date='2026-09-28')
-        self.assertEqual(self.closing([done, older], {('p1', 'done'): 0.9, ('p1', 'about'): 0.9, ('p2', 'open'): 0.9}), ('resolved', 'log/Done.md'))
-
-    def test_withdrawn_sees_a_later_assistant_result_deep_in_a_long_reply(self):
-        filler = 'Other work happened here and it is unrelated. ' * 20
-        exchanges = [dict(i=1, user='Which build do we ship?', assistant='We have not chosen between the full and light build.', at='2026-09-28'),
-                     dict(i=2, user='Clean the repo.', assistant=filler + 'The old full and light build scripts are gone; packaging now uses carry app install.', at='2026-09-28')]
-        item = dict(type='open_item', statement='Choose between the full and light build.', exchange=1,
-                    quote='not chosen between the full and light build', speaker='assistant', keywords=['build', 'packaging'])
-        sent = []
-        def fake(body, key, timeout=jev.TIMEOUT):
-            sent.append(body)
-            return dict(answers={k: dict(type='noul', noul=0.9) for k in body['questions']})
-        with patch.object(jev, 'call', side_effect=fake):
-            harvest.verify(item, exchanges, 'k')
-        later = sent[0]['state']['later_exchanges']
-        self.assertEqual([x['exchange'] for x in later], [2])
-        self.assertIn('packaging now uses carry app install', later[0]['assistant'])
-        self.assertNotIn('unrelated', later[0]['assistant'])
-        suffixed = [exchanges[0], dict(exchanges[1], assistant=filler + 'Old packaging scripts were removed. Now carry app install is used.')]
-        self.assertIn('Now carry app install is used.', harvest.later_context(item, suffixed)[0]['assistant'])
-        self.assertEqual(harvest.classify(item, dict(supported=0.9, owner_stated=0.9, durable=0.9, withdrawn=0.9)), 'review')
-
-    def test_later_context_keeps_the_newest_exchanges_when_long(self):
-        exchanges = [dict(i=i, user=f'owner build note {i} ' + 'x' * 380, assistant='', at=None) for i in range(1, 40)]
-        item = dict(statement='build', quote='build', exchange=1)
-        later = harvest.later_context(item, exchanges, limit=2000)
-        self.assertEqual(later[-1]['exchange'], 39)
-        self.assertLess(len(later), 38)
+        self.assertNotIn('could not check it', digest)
 
     def test_transcript_dates_reach_the_comparison(self):
         path = self.project / 'cccc3333.jsonl'
@@ -302,24 +173,21 @@ class HarvestTest(unittest.TestCase):
         self.assertEqual(exchanges[0]['at'], harvest._day('2026-09-28T09:00:00Z'))
         os.utime(path, (time.time() - 3600, time.time() - 3600))
         item = dict(type='open_item', statement='Signing is not done.', exchange=1, quote='not signed yet')
-        with self.items(item), patch.object(jev, 'api_key', return_value='k'), \
-                patch.object(harvest, 'verify', return_value=dict(supported=0.9, owner_stated=0.9, durable=0.9, withdrawn=0.0)), \
-                patch.object(harvest, 'compare', return_value=('new', None)) as compare:
-            self.jev_on()
+        with self.items(item), patch.object(harvest, 'agent_compare', return_value=([('new', None)], True)) as compare:
             harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
-        self.assertEqual(compare.call_args.kwargs['since'], exchanges[0]['at'])
+        self.assertEqual(compare.call_args.args[0][0]['at'], exchanges[0]['at'])
 
     def test_a_second_harvest_the_same_day_keeps_the_first_digest(self):
         exchanges = [('The pilot ships on 15 October, decided.', 'Noted.')]
         self.thread('acac1313', exchanges)
         first_item = dict(type='decision', statement='The pilot ships on 15 October.', exchange=1, quote='pilot ships on 15 October')
-        with self.items(first_item), patch.object(jev, 'api_key', return_value=None):
+        with self.items(first_item):
             first = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)['digests'][0]
         decided = (self.root / first).read_text(encoding='utf-8').replace('15 October.\n', '15 October. <!-- carry: accepted 2026-09-28 -->\n', 1)
         (self.root / first).write_text(decided, encoding='utf-8')
         self.thread('acac1313', exchanges + [('Budget is 2k, decided.', 'Noted.')])
         second_item = dict(type='decision', statement='The budget is 2k.', exchange=2, quote='Budget is 2k')
-        with self.items(second_item), patch.object(jev, 'api_key', return_value=None):
+        with self.items(second_item):
             second = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)['digests'][0]
         self.assertNotEqual(first, second)
         self.assertTrue(second.endswith(' (2).md'))
@@ -331,7 +199,7 @@ class HarvestTest(unittest.TestCase):
         self.thread('eeee5555', [('Still talking.', 'Yes.')], age=60)
         self.thread('ffff6666', [('The server moved to the Mac mini.', 'OK.')])
         item = dict(type='fact', statement='The server moved to the Mac mini.', exchange=1, quote='server moved to the Mac mini')
-        with self.items(item) as extract, patch.object(jev, 'api_key', return_value=None):
+        with self.items(item) as extract:
             first = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
             second = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
         self.assertEqual((first['harvested'], first['skipped_filed'], first['skipped_active']), (1, 1, 1))
@@ -340,8 +208,7 @@ class HarvestTest(unittest.TestCase):
 
     def test_extraction_failure_leaves_the_thread_pending(self):
         self.thread('gggg7777', [('We chose OrbStack.', 'OK.')])
-        with patch.object(harvest, 'extract_window', side_effect=CarryError('extraction_unparseable')), \
-                patch.object(jev, 'api_key', return_value=None):
+        with patch.object(harvest, 'extract_window', side_effect=CarryError('extraction_unparseable')):
             report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
         self.assertEqual(report['pending'], 1)
         state = json.loads((self.ws.state_dir / harvest.STATE_NAME).read_text(encoding='utf-8'))
@@ -360,7 +227,7 @@ class HarvestTest(unittest.TestCase):
 
     def test_short_threads_are_skipped(self):
         self.thread('iiii9999', [('Hi', 'Hello')])
-        with patch.object(harvest, 'MIN_EXCHANGES', 2), self.items() as extract, patch.object(jev, 'api_key', return_value=None):
+        with patch.object(harvest, 'MIN_EXCHANGES', 2), self.items() as extract:
             report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
         self.assertEqual(report['harvested'], 0)
         extract.assert_not_called()
@@ -369,7 +236,7 @@ class HarvestTest(unittest.TestCase):
         path = self.thread('jjjj0000', [('We moved the server to the Mac mini.', 'OK.')], age=5)
         other = self.thread('kkkk1111', [('Another chat.', 'OK.')])
         item = dict(type='fact', statement='The server moved to the Mac mini.', exchange=1, quote='moved the server to the Mac mini')
-        with self.items(item), patch.object(jev, 'api_key', return_value=None):
+        with self.items(item):
             report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None, thread=str(path))
         self.assertEqual((report['threads'], report['harvested']), (1, 1))
         self.assertIn('jjjj0000'[:8], report['digests'][0])
@@ -408,7 +275,7 @@ class HarvestTest(unittest.TestCase):
             f.write(json.dumps({'type': 'ai-title', 'aiTitle': 'pilot ship date'}) + '\n')
         os.utime(path, (time.time() - 3600, time.time() - 3600))
         good = dict(type='decision', statement='The pilot ships on 15 October.', exchange=1, quote='ship the pilot on 15 October')
-        with self.items(good), patch.object(jev, 'api_key', return_value=None):
+        with self.items(good):
             rel = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)['digests'][0]
         self.assertIn('\ntitle: "pilot ship date"\n', (self.root / rel).read_text(encoding='utf-8'))
         with open(path, 'a', encoding='utf-8') as f:
@@ -433,19 +300,6 @@ class HarvestTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class HarvestJevRuleTest(HarvestTest):
-    def test_a_saved_key_is_not_used_unless_jev_is_the_chosen_checker(self):
-        self.thread('kkkk1111', [('The agent now runs model-b.', 'Noted.')])
-        item = dict(type='fact', statement='The agent runs model-b.', exchange=1, quote='The agent now runs model-b')
-        self.assertNotEqual(self.ws.retrieval.reranker, 'jev')
-        with self.items(item), patch.object(jev, 'api_key', return_value='k'), \
-                patch.object(harvest, 'verify', side_effect=AssertionError('Jev must not be called')), \
-                patch.object(harvest, 'compare', side_effect=AssertionError('Jev must not be called')):
-            report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)
-        digest = (self.root / report['digests'][0]).read_text(encoding='utf-8')
-        self.assertNotIn('"judge": "jev"', digest)  # the assistant compares instead
 
 
 class ClientLaunchTest(unittest.TestCase):

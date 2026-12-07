@@ -14,6 +14,8 @@ skipped, never fatal.
 import json
 from pathlib import Path
 
+from .config import RetrievalConfig
+
 CARRY_DIR = '.carry'
 SETTINGS_NAME = 'settings.json'
 STATE_NAME = 'state'
@@ -102,6 +104,8 @@ def parse(data):
         if not isinstance(raw, dict):
             warnings.append(f'shared_settings_invalid:{section}')
             continue
+        if section == 'retrieval':
+            raw = RetrievalConfig.normalise(raw)
         good = {}
         for key, value in raw.items():
             kind = keys.get(key)

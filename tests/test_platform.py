@@ -96,14 +96,5 @@ class NightlyTest(unittest.TestCase):
         self.assertEqual((sys.stdout, sys.stderr), before)
 
 
-@WINDOWS
-class KeyStoreTest(unittest.TestCase):
-    def test_an_unreadable_credential_is_no_key(self):
-        from carry import jev, wincred
-        with mock.patch.dict(os.environ, {'TYPESAFE_API_KEY': ''}), \
-                mock.patch.object(wincred, 'read', side_effect=UnicodeDecodeError('utf-16-le', b'x', 0, 1, 'odd')):
-            self.assertIsNone(jev.api_key())
-
-
 if __name__ == '__main__':
     unittest.main()

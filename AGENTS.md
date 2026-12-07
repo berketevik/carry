@@ -212,4 +212,4 @@ uv pip install --python .venv/bin/python -e .
 
 The core is standard-library Python 3.11+. Extras: `.[embed]` (NumPy), `.[yaml]` (PyYAML), `.[rerank]` (local reranker). Platform-specific code sits behind `sys.platform` checks with the macOS branch as the reference; run the suite on macOS before merging Windows changes. The Swift app is in `src/carry/app/`, the vault template in `src/carry/templates/vault/` (dotfiles stored as `dot_*`), the README diagrams in `assets/how-it-works*.svg`.
 
-Setups made before 0.8 may use an online judge (TypeSafe Jev, `reranker: jev`) or the local reranker. Both keep working and the app still shows their settings to those owners, but setup and the docs no longer offer them; `carry search --judge assistant` moves a setup to the default.
+Setups made before 0.8 may use the local reranker, which keeps working; the app still shows its setting to those owners, but setup and the docs no longer offer it. Setups that chose the online judge now search without it: the owner's assistant checks the results.

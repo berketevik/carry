@@ -68,6 +68,24 @@ class TeamSettingsTest(WorkspaceCase):
         team.apply_settings(self.workspace)
         self.assertEqual(self.reload().retrieval.chunk_chars, self.workspace.retrieval.chunk_chars)
 
+    def test_a_team_file_naming_the_removed_online_judge_is_skipped_and_still_applies(self):
+        self.write({"retrieval": {"reranker": "jev", "judge_model": "jev-1.13.0", "top_k": 12}})
+        settings, warnings = team.load_settings(self.workspace.source("team"))
+        self.assertEqual(settings["retrieval"], {"top_k": 12})
+        self.assertEqual(sorted(warnings), ["team_settings_unknown_key:retrieval.judge_model",
+                                            "team_settings_unknown_key:retrieval.reranker"])
+        team.apply_settings(self.workspace)
+        self.assertEqual(self.reload().retrieval.reranker, "off")
+
+    def test_a_workspace_file_naming_the_removed_online_judge_loads_as_no_reranker(self):
+        path = self.workspace.state_dir / "workspace.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["retrieval"].update(reranker="jev", judge_model="jev-1.13.0", reranker_min_score=0.5)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        retrieval = self.reload().retrieval
+        self.assertEqual((retrieval.reranker, retrieval.reranker_min_score), ("off", -4.0))
+        self.assertNotIn("judge_model", retrieval.to_json())
+
     def test_mail_domains_and_trello_key_for_signing_in(self):
         key = "0123456789abcdef0123456789abcdef"
         self.write({"email_domains": ["Ornek.com.tr", "ornek.dev"], "trello_api_key": key})

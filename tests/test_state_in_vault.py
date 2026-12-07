@@ -159,6 +159,14 @@ class SharedSettings(Layout):
         self.assertIn('shared_settings_unknown_key:embedding.provider', warnings)
         self.assertIn('shared_settings_unknown_key:colour', warnings)
 
+    def test_a_shared_file_naming_the_removed_online_judge_reads_as_no_reranker(self):
+        data = self.read()
+        data['retrieval'].update(reranker='jev', judge_model='jev-1.13.0', reranker_min_score=0.5, top_k=11)
+        self.path.write_text(json.dumps(data), encoding='utf-8')
+        loaded = Workspace.load(self.ws.state_dir)
+        self.assertEqual((loaded.retrieval.reranker, loaded.retrieval.top_k), ('off', 11))
+        self.assertEqual(statedir.describe(loaded)['warnings'], [])
+
     def test_language_comes_from_the_shared_file_then_the_template_stamp(self):
         stamp = self.vault / '.carry' / 'vault.json'
         stamp.write_text(json.dumps({'language': 'Turkish'}), encoding='utf-8')
@@ -375,9 +383,9 @@ class VaultInit(Layout):
 
 class Wizard(Layout):
     def test_setup_puts_the_state_in_the_new_vault_and_links_the_old_default(self):
-        from carry import jev, setup_wizard
+        from carry import setup_wizard
         target = self.base / 'Vault'
-        with redirect_stdout(io.StringIO()), mock.patch.object(jev, 'api_key', return_value=None):
+        with redirect_stdout(io.StringIO()):
             code = setup_wizard.run(assume_yes=True, vault_path=str(target), animation=False, app=False,
                                     semantic_default=False)
         self.assertEqual(code, 0)
