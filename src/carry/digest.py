@@ -504,10 +504,10 @@ def _item_lines(it, match, note_text='', why=''):
 
 
 def recheck(ws, source_id, relative, today=None):
-    """Judge a digest's undecided conflicts again with the current rule (Jev if chosen, else the
-    assistant): a real conflict stays with the note's side refreshed, an already recorded one is
-    folded, anything else moves to New with the note kept as related. Decided items never move."""
-    from . import harvest, jev
+    """Judge a digest's undecided conflicts again with the owner's assistant: a real conflict stays
+    with the note's side refreshed, an already recorded one is folded, anything else moves to New
+    with the note kept as related. Decided items never move."""
+    from . import harvest
     from .vaultview import _editable
     _editable(ws, source_id)
     root, path, body, front = _open(ws, source_id, relative)
@@ -521,13 +521,9 @@ def recheck(ws, source_id, relative, today=None):
     kinds = {labels[k]: k for k in harvest.TYPES}
     cands = [dict(type=kinds.get(it['kind'], 'fact'), statement=it['statement'], quote=it['quote'], at=it['date'])
              for it in todo]
-    key = jev.api_key() if ws.retrieval.reranker == 'jev' else None
-    if key:
-        verdicts = [harvest.compare(c, ws, key, since=c['at']) for c in cands]
-    else:
-        verdicts, ran = harvest.agent_compare(cands, ws, harvest.extractor(), parsed['language'])
-        if not ran:
-            raise CarryError('recheck_unavailable')
+    verdicts, ran = harvest.agent_compare(cands, ws, harvest.extractor(), parsed['language'])
+    if not ran:
+        raise CarryError('recheck_unavailable')
     lines = body.split('\n')
     placed = {'conflict': [], 'new': [], 'known': []}
     for it, c, (verdict, match_path) in zip(todo, cands, verdicts):

@@ -2,11 +2,9 @@
 from finished Claude Code / Codex threads of a vault.
 
 Measured design (2026-09-27, 7 real threads against a 142-item reference): Sonnet
-extracts items with a verbatim quote; code checks type, quote and speaker. When Jev is
-the chosen checker it also checks support, owner attribution, durability and later
-withdrawal (both speakers), then compares each item with the vault through recall:
-already recorded, a real conflict, or an open item done or dropped since. Without Jev
-the owner's assistant compares (known or real conflict only; it never closes an item).
+extracts items with a verbatim quote; code checks type, quote and speaker. The owner's
+assistant then compares each item with the vault through recall: already recorded or a
+real conflict only; it never closes an item.
 Output is one immutable raw per thread under sources/carry/session/ and one draft recap
 (`+/<day> — session <client> <id>.md`) in the inbox, which the owner decides item by item
 (carry.digest); recaps and raws written before 0.14 keep their `harvest` names. Nothing edits,
@@ -31,7 +29,7 @@ import sys
 import tempfile
 import time
 
-from . import jev, okf, taskscheduler
+from . import okf, taskscheduler
 from .background import detached
 from .errors import CarryError
 from .filelock import try_lock, unlock
@@ -56,31 +54,24 @@ Return ONLY JSON: {{"items": [{{"type": "decision|fact|preference|open_item", "s
 Include: decisions the owner made or approved; durable facts about the owner, devices, projects, people, systems, or measured results and configurations that later work depends on; stated preferences or working rules; open items still pending at the end.
 Exclude: transient chatter, the assistant's intermediate reasoning, anything superseded later in the same chat (keep the final state), generic knowledge, duplicates. Never state anything that is not supported by the quote. If nothing is durable, return {{"items": []}}."""
 
-VERIFY = {
-    'supported': "Is the candidate's statement supported by what is written in the cited exchange (owner or assistant text)? Plausible but unwritten does not count.",
-    'owner_stated': "Did the owner (not the assistant) state, decide or explicitly approve what the candidate says? An assistant suggestion or result the owner did not confirm does not count.",
-    'durable': "Is the candidate durable knowledge about the owner, their devices, projects, people or systems that is worth remembering after this chat? Transient chatter, a question without an outcome, or generic knowledge is not.",
-    'withdrawn': "Do the later exchanges (owner or assistant) withdraw, reverse, replace, complete or make obsolete what the candidate says? An assistant result counts only when it plainly reports that outcome.",
-}
-
 LABELS = {
     'Turkish': dict(recap='Oturum özeti', new='Yeni', conflict='Çelişki adayları (incele)', review='İncelenecek', known='Zaten kayıtlı', resolved='Yapılmış görünüyor',
                     dropped='Vazgeçilmiş görünüyor',
                     assistant='asistanın önerisi/sonucu; sahibi onaylamadı', decision='karar', fact='olgu',
                     preference='tercih', open_item='açık iş', unsure='şüpheli, sahibi emin değil',
-                    unchecked='vault ile karşılaştırılmadı (ne Jev ne asistanınız kontrol edebildi)'),
+                    unchecked='vault ile karşılaştırılmadı (asistanınız kontrol edemedi)'),
     'English': dict(recap='Session recap', new='New', conflict='Conflict candidates (review)', review='To review', known='Already recorded', resolved='Apparently done',
                     dropped='Apparently dropped',
                     assistant="assistant's suggestion or result; not confirmed by the owner", decision='decision',
                     fact='fact', preference='preference', open_item='open item', unsure='unsure, the owner was not certain',
-                    unchecked='not compared with the vault (neither Jev nor your assistant could check it)'),
+                    unchecked='not compared with the vault (your assistant could not check it)'),
 }
 
 norm = lambda s: re.sub(r'\s+', ' ', s or '').strip().lower()
 
 
 def _day(timestamp):
-    """Local date of a transcript timestamp; an item is only closed by evidence from that day on."""
+    """Local date of a transcript timestamp."""
     try:
         return datetime.datetime.fromisoformat(str(timestamp).replace('Z', '+00:00')).astimezone().date().isoformat()
     except (TypeError, ValueError):
@@ -364,12 +355,12 @@ AGENT_COMPARE = """You compare items taken from a chat with passages from the ow
 - "none": neither.
 Use only the passages given. Return ONLY JSON: {{"answers": [{{"case": <n>, "verdict": "known|conflict|none", "passage": "<p-id, empty for none>", "why": "<one short sentence in {language}>"}}]}}"""
 AGENT_BATCH = 10      # items per call
-AGENT_PASSAGES = 6    # passages per item, as many as the Jev path
+AGENT_PASSAGES = 6    # passages per item
 AGENT_TEXT = 800      # characters per passage
 
 
 def agent_compare(items, workspace, which, language):
-    """With Jev off, the owner's assistant compares new items with the notes: known or a real conflict.
+    """The owner's assistant compares new items with the notes: known or a real conflict.
     It never closes an open item (a wrong close hides it from every later session). Code checks every
     answer; an unusable one leaves the item new. Returns (verdict, path) per item and whether it ran."""
     out = [('new', None)] * len(items)
@@ -405,7 +396,7 @@ def agent_compare(items, workspace, which, language):
     return out, ran
 
 
-# -- checks, verification, comparison with the vault ----------------------------
+# -- checks, comparison with the vault ----------------------------
 
 def provenance(items, exchanges):
     """Type, quote containment and speaker in code; items without a verbatim quote are dropped."""
@@ -432,8 +423,6 @@ def provenance(items, exchanges):
 
 
 MATCH_TEXT = 600  # characters of the contradicting passage kept in the digest
-CLOSE_MIN = 0.7  # closing an open item hides it from every later session: a coin toss is not enough
-LATER_MAX = 12000  # characters of later exchanges sent with one candidate
 
 
 def _terms(text):
@@ -441,43 +430,10 @@ def _terms(text):
     return {w[:5] for w in re.findall(r'\w{4,}', norm(text))}
 
 
-def later_context(item, exchanges, limit=LATER_MAX):
-    """What was said after the item, by both speakers: a later assistant result settles an item
-    as often as an owner message does. Long replies keep only their sentences about the item, and
-    the newest exchanges come first when the budget runs out."""
-    terms = _terms(' '.join([item['statement'], item.get('quote', '')]))
-    keys = _terms(' '.join(k for k in item.get('keywords') or [] if isinstance(k, str)))
-    out, size = [], 0
-    for x in sorted((x for x in exchanges if x['i'] > item['exchange']), key=lambda x: -x['i']):
-        sentences = [s for s in re.split(r'(?<=[.!?])\s+|\n+', x['assistant']) if s.strip()]
-        hits = {i for i, s in enumerate(sentences) if (t := _terms(s)) & keys or len(t & terms) >= 2}
-        # The sentence after a hit often carries the outcome ("... old scripts. Now X is used.").
-        about = [sentences[i] for i in sorted(hits | {i + 1 for i in hits}) if i < len(sentences)]
-        entry = dict(exchange=x['i'], owner=x['user'][:400], assistant=' '.join(about)[:1500])
-        size += len(entry['owner']) + len(entry['assistant'])
-        if size > limit:
-            break
-        out.append(entry)
-    return out[::-1]
-
-
-def verify(item, exchanges, key):
-    e = next(x for x in exchanges if x['i'] == item['exchange'])
-    later = later_context(item, exchanges)
-    state = {'candidate': {'type': item['type'], 'statement': mask(item['statement'])[0],
-                           'quote': mask(item['quote'])[0], 'quote_speaker': item['speaker']},
-             'cited_exchange': {'owner': e['user'][:4000], 'assistant': e['assistant'][:4000]},
-             'later_exchanges': later}
-    body = dict(state=state, model=jev.DEFAULT_MODEL, questions={k: dict(type='noul', instructions=v) for k, v in VERIFY.items()})
-    answers = jev.call(body, key)['answers']
-    return {k: jev.probability(answers[k]['noul']) for k in VERIFY}
-
-
 REAL_CONFLICT = ("Is this a real conflict the owner must resolve: does the note present as still current a value, name "
                  "or decision for the same thing (same device, person, project and scope) that the candidate says is "
                  "different? A dated record of what was true or done at that time, an old name inside a file path, a "
                  "proposal, or a different device or scope is not a conflict.")
-REAL_MIN = 0.6  # measured on 1 real and 7 false candidates (0.75 vs at most 0.52): a direction, not a precision
 
 
 def evidence_for(item, workspace, limit=6):
@@ -503,74 +459,6 @@ def _keep_note_side(item, passage, why=None):
     item['match_text'] = ' '.join(mask(passage['text'])[0].split())[:MATCH_TEXT]
     if why:
         item['why'] = ' '.join(str(why).split())[:300]
-
-
-def compare(item, workspace, key, since=None):
-    """Same / contradicts / done questions per passage, asked to Jev.
-
-    A conflict needs a passage that contradicts the item and is a real conflict (REAL_CONFLICT) on
-    its own: a dated record of an earlier state, an old name or another device is not. A dismissed
-    candidate stays new but keeps the note as a related one, so the owner still sees the other side.
-
-    An open item is closed only by a passage dated on or after `since`, the day it was said: an
-    older note about an earlier plan cannot close it, and an undated one cannot either. A passage
-    at least as new that says it is still open keeps it open."""
-    evidence = evidence_for(item, workspace)
-    if not evidence:
-        return 'new', None
-    state = {'candidate': mask(item['statement'])[0], 'candidate_date': since,
-             'passages': {f'p{i + 1}': _passage(x) for i, x in enumerate(evidence)}}
-    qs = {}
-    for i in range(len(evidence)):
-        qs[f'p{i + 1}_same'] = dict(type='noul', instructions=f"Does passage p{i + 1} already state the candidate's fact or decision (possibly in other words)?")
-        qs[f'p{i + 1}_contra'] = dict(type='noul', instructions=f'Does passage p{i + 1} state something that contradicts the candidate (a different value, date or decision for the same thing)?')
-        qs[f'p{i + 1}_real'] = dict(type='noul', instructions=f'About passage p{i + 1}: {REAL_CONFLICT}')
-        if item['type'] == 'open_item':
-            qs[f'p{i + 1}_done'] = dict(type='noul', instructions=f"Does passage p{i + 1} report that this same open item has since been completed?")
-            qs[f'p{i + 1}_dropped'] = dict(type='noul', instructions=f"Does passage p{i + 1} report that this same open item was dropped, cancelled or made unnecessary (not completed)?")
-            qs[f'p{i + 1}_open'] = dict(type='noul', instructions=f"Does passage p{i + 1} say that this open item is still not done?")
-            qs[f'p{i + 1}_about'] = dict(type='noul', instructions=f"Is passage p{i + 1} about the same task as the candidate's open item (not just the same project)?")
-    answers = jev.call(dict(state=state, model=jev.DEFAULT_MODEL, questions=qs), key)['answers']
-    same = max((jev.probability(answers[f'p{i + 1}_same']['noul']), evidence[i]['path']) for i in range(len(evidence)))
-    if item['type'] == 'open_item':
-        p = lambda i, q: jev.probability(answers[f'p{i + 1}_{q}']['noul'])
-        dated = lambda i: evidence[i].get('date') or ''
-        closing = [(max(p(i, 'done'), p(i, 'dropped')), i) for i in range(len(evidence))
-                   if since and dated(i) >= since and p(i, 'about') >= 0.5
-                   and max(p(i, 'done'), p(i, 'dropped')) >= CLOSE_MIN]
-        if closing:
-            _, best = max(closing)
-            still_open = any(p(i, 'open') >= 0.5 and dated(i) >= dated(best) for i in range(len(evidence)) if i != best)
-            if not still_open:
-                return ('resolved' if p(best, 'done') >= p(best, 'dropped') else 'dropped'), evidence[best]['path']
-    if same[0] >= 0.5:
-        return 'known', same[1]
-    q = lambda i, name: jev.probability(answers[f'p{i + 1}_{name}']['noul'])
-    flagged = [i for i in range(len(evidence)) if q(i, 'contra') >= 0.5]
-    real = [i for i in flagged if q(i, 'real') >= REAL_MIN]
-    if real:
-        best = max(real, key=lambda i: q(i, 'real'))
-        _keep_note_side(item, evidence[best])  # the owner decides by reading both sides
-        return 'conflict', evidence[best]['path']
-    if flagged:
-        best = max(flagged, key=lambda i: q(i, 'contra'))
-        _keep_note_side(item, evidence[best])
-        item['related'] = True
-        return 'new', evidence[best]['path']
-    return 'new', None
-
-
-def classify(item, scores):
-    """Owner attribution decides whether a 'decision' is filed as the owner's."""
-    if scores is None:
-        return 'new'
-    if scores['supported'] < 0.3 or scores['durable'] < 0.3:
-        return 'drop'
-    if scores['withdrawn'] >= 0.7:
-        return 'review'
-    if item['type'] in ('decision', 'preference') and scores['owner_stated'] < 0.5:
-        item['attribution'] = 'assistant'
-    return 'new'
 
 
 # -- output --------------------------------------------------------------------
@@ -720,8 +608,6 @@ def run(workspace, root=None, dry_run=False, include_filed=False, limit=None, mi
     min_exchanges = MIN_EXCHANGES if min_exchanges is None else min_exchanges
     if language is None:
         language = draft_language(workspace, root)
-    # One rule for every Jev use: only when the owner chose Jev as the checker in search.
-    key = jev.api_key() if workspace.retrieval.reranker == 'jev' else None
     report = dict(threads=0, harvested=0, skipped_filed=0, skipped_active=0, pending=0, busy=0, items=0, digests=[])
     if thread is not None:
         one = thread_from_path(thread, root)
@@ -786,25 +672,14 @@ def run(workspace, root=None, dry_run=False, include_filed=False, limit=None, mi
                 groups = dict(new=[], conflict=[], review=[], resolved=[], dropped=[], known=[])
                 said = {e['i']: e.get('at') for e in exchanges}
                 started = next((e.get('at') for e in exchanges if e.get('at')), None)
-                unchecked = []
                 for it in items:
                     it['at'] = said.get(it['exchange']) or started
-                    scores = verify(it, exchanges, key) if key else None  # owner attribution stays Jev-only
-                    verdict = classify(it, scores)
-                    if verdict == 'drop':
-                        continue
-                    if verdict == 'new' and key:
-                        verdict, it['match'] = compare(it, workspace, key, since=it['at'])
-                    if verdict == 'new' and not key:
-                        unchecked.append(it)
-                        continue
-                    groups[verdict].append(it)
                 agent_ran = False
-                if unchecked:
-                    verdicts, agent_ran = agent_compare(unchecked, workspace, chosen, language)
-                    for it, (verdict, it['match']) in zip(unchecked, verdicts):
+                if items:
+                    verdicts, agent_ran = agent_compare(items, workspace, chosen, language)
+                    for it, (verdict, it['match']) in zip(items, verdicts):
                         groups[verdict].append(it)
-                judge = 'jev' if key else 'agent' if agent_ran else None
+                judge = 'agent' if agent_ran else None
                 meta = dict(extractor=chosen, judge=judge, compared=judge is not None, trigger=trigger,
                             dropped_without_quote=dropped, thread=entry_key, exchanges=[fresh[0]['i'], done])
                 if not any(groups.values()):
@@ -815,7 +690,7 @@ def run(workspace, root=None, dry_run=False, include_filed=False, limit=None, mi
                     continue
                 raw_rel, digest_rel = write_outputs(root, client, thread_id, exchanges, groups, meta, language,
                                                     title=thread_title(client, thread_id, path))
-            except (CarryError, jev.JevUnavailable, subprocess.SubprocessError, OSError) as exc:
+            except (CarryError, subprocess.SubprocessError, OSError) as exc:
                 report['pending'] += 1
                 save(entry_key, dict(previous, status='pending', error=str(exc)))
                 progress(f'pending {client} {thread_id[:8]}: {exc}')

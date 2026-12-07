@@ -57,14 +57,14 @@ class EvaluateTest(WorkspaceCase):
         meta = {"type": "note", "summary": "Plan", "sources": ["[[A very long provenance list]]"]}
         item = dict(source_id="corpus", path="notes/Plan.md", citation="Plan (corpus:notes/Plan.md)",
                     heading="One", record_id="imp_1", revision=1, state="imported", metadata=meta, text="first")
-        result = dict(ok=True, status="evidence", diagnostics={"reranker": "jev", "judge_usage": {"input_tokens": 9}},
+        result = dict(ok=True, status="evidence", diagnostics={"reranker": "cross", "index_build": {"files": 9}},
                       evidence=[item, dict(item, heading="Two", text="second")])
         text, error = _format_recall(result)
         self.assertFalse(error)
         self.assertEqual(text.count('"summary": "Plan"'), 1)
         self.assertNotIn("provenance list", text)
-        self.assertNotIn("judge_usage", text)
-        self.assertIn('"reranker": "jev"', text)
+        self.assertNotIn("index_build", text)
+        self.assertIn('"reranker": "cross"', text)
 
     def test_a_chat_log_passage_holding_the_question_is_an_echo(self):
         question = "what is the zebra quarantine budget"

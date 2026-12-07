@@ -69,7 +69,7 @@ def authorize_url(key, return_url=None):
 
 
 def _wincred_target(account):
-    """On Windows the Keychain item is a generic credential in the Credential Manager, as jev's key."""
+    """On Windows the Keychain item is a generic credential in the Credential Manager."""
     return f'{KEYCHAIN}:{account}'
 
 

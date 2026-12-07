@@ -10,7 +10,7 @@ matches that exact file. A row whose last cell is `[x]` is confirmed by the owne
 provisional. Every other column is ignored.
 
 A run can be saved and replayed: replay recomputes the payload an assistant would receive
-with the current formatter, without searching (or calling a judge) again.
+with the current formatter, without searching again.
 """
 import json
 import re
@@ -96,7 +96,6 @@ def score(question, result):
                 status=result.get("status"), rank=rank, files=[f"{s}:{p}" for s, p in files],
                 echo=sum(is_echo(e, question["query"]) for e in result.get("evidence", [])),
                 payload=payload(result), elapsed_ms=diagnostics.get("elapsed_ms"),
-                judge_usage=diagnostics.get("judge_usage"),
                 best_confidence=diagnostics.get("best_confidence"))
 
 
@@ -112,7 +111,6 @@ def summarize(rows):
     answerable = [r for r in rows if r["answerable"] != "no"]
     unanswerable = [r for r in rows if r["answerable"] == "no"]
     totals = [r["payload"]["total"] for r in rows]
-    usage = [r["judge_usage"] or {} for r in rows]
     return dict(
         questions=len(rows), confirmed=sum(r["confirmed"] for r in rows),
         answerable=block(answerable), yes=block([r for r in answerable if r["answerable"] == "yes"]),
@@ -121,9 +119,7 @@ def summarize(rows):
         payload_mean=round(sum(totals) / max(len(totals), 1)), payload_max=max(totals, default=0),
         payload_parts={k: round(sum(r["payload"][k] for r in rows) / max(len(rows), 1))
                        for k in ("grounding", "state", "metadata", "passages", "other")},
-        elapsed_ms_mean=round(sum(r["elapsed_ms"] or 0 for r in rows) / max(len(rows), 1)),
-        judge_input_tokens=sum(u.get("input_tokens", 0) for u in usage),
-        judge_output_tokens=sum(u.get("output_tokens", 0) for u in usage))
+        elapsed_ms_mean=round(sum(r["elapsed_ms"] or 0 for r in rows) / max(len(rows), 1)))
 
 
 def run(workspace, questions, budget=None, save=None):

@@ -130,7 +130,7 @@ def preview(workspace, client, project, source_id=None, prompts=False, proposals
             tomllib.loads(new)
             change(path, new)
         hook_path = project / '.codex' / 'hooks.json'
-    # The carry-recall subagent judges recall passages whenever Jev is not the judge. A Carry
+    # The carry-recall subagent judges recall passages. A Carry
     # vault already has it; an existing one, customised or not, is left alone.
     from . import vault  # vault imports this module
     rel = '.claude/agents/carry-recall.md' if client == 'claude' else '.codex/agents/carry-recall.toml'

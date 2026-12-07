@@ -493,14 +493,9 @@ def cmd_context(args):
 
 
 def cmd_search(args):
-    from . import index, jev, models, ollama_setup
+    from . import index, models, ollama_setup
     ws = open_workspace(args.workspace)
     semantic = ws.embedding.provider in ('ollama', 'llama') if args.semantic is None else args.semantic == 'on'
-    judge = args.judge or ('jev' if ws.retrieval.reranker == 'jev' else 'assistant')
-    if judge == 'jev' and not jev.api_key():
-        _print(dict(status='error', error='no_typesafe_key'), args.json,
-               ['no TypeSafe key: save it with carry setup or set TYPESAFE_API_KEY'])
-        return EXIT_FAILED
     # The model built into Carry searches by meaning, even where Ollama is installed; Ollama is
     # needed only where that model is not installed (Windows).
     if semantic and models.semantic_engine() == 'embeddinggemma':
@@ -510,11 +505,11 @@ def cmd_search(args):
                     else 'install Ollama from https://ollama.com/download' if how == 'homebrew_missing' else how)
             _print(dict(status='error', error=how), args.json, [f'semantic search needs Ollama: {hint}'])
             return EXIT_FAILED
-    preset = models.search_preset(semantic, judge)
+    preset = models.search_preset(semantic)
     models.setup(ws, preset)
     result = index.build(open_workspace(args.workspace))
     _print(dict(preset=preset, index=result), args.json,
-           [f"search: {'semantic (embeddinggemma)' if semantic else 'keyword'} · judge: {judge} · "
+           [f"search: {'semantic (embeddinggemma)' if semantic else 'keyword'} · "
             f"{result.get('files', 0)} files, {result.get('chunks', 0)} chunks"])
     return EXIT_OK
 
@@ -826,7 +821,7 @@ def build_parser():
     pk.add_argument('--out', required=True, help='usually <local clone of the repo>/.carry/index.db')
     gh.set_defaults(func=cmd_github)
     model = sub.add_parser('model', help='download and activate a local embedding model')
-    model.add_argument('model', choices=('semantic_jev', 'semantic_assistant', 'keyword_jev', 'keyword_assistant', 'assistant_ranked', 'accurate_multilingual', 'embeddinggemma', 'embeddinggemma_builtin', 'embeddinggemma_onnx', 'qwen3-embedding:0.6b', 'nomic-embed-text'))
+    model.add_argument('model', choices=('semantic_assistant', 'keyword_assistant', 'assistant_ranked', 'accurate_multilingual', 'embeddinggemma', 'embeddinggemma_builtin', 'embeddinggemma_onnx', 'qwen3-embedding:0.6b', 'nomic-embed-text'))
     model.add_argument('--wait', action='store_true')
     model.set_defaults(func=cmd_model)
 
@@ -990,9 +985,8 @@ def build_parser():
     start_options(cx)
     cx.set_defaults(func=cmd_context)
 
-    se = sub.add_parser("search", help="switch semantic search (embeddinggemma, built into Carry) on or off and choose the judge")
+    se = sub.add_parser("search", help="switch semantic search (embeddinggemma, built into Carry) on or off")
     se.add_argument("--semantic", choices=("on", "off"))
-    se.add_argument("--judge", choices=("jev", "assistant"))
     se.add_argument("--install-ollama", action="store_true",
                     help="where Carry's own model is not installed (Windows): install Ollama if it is missing")
     se.set_defaults(func=cmd_search)

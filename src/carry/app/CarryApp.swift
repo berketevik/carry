@@ -112,7 +112,6 @@ struct UIError: LocalizedError {
         case "vault_changed_since_preview": return L("The vault folder changed after the preview. Preview again before creating the vault.")
         case "workspace_vault_source_read_only": return L("This vault is connected read-only. Prompt capture needs a writable vault source.")
         case "invalid_vault_request": return L("Choose a language and whether to record prompts, then preview again.")
-        case "typesafe_key_not_saved": return L("The key could not be saved in the Keychain. Paste it again; it must not be empty.")
         case "source_read_only": return L("This is a read-only copy of a GitHub knowledge base. Change it on GitHub; Carry picks up the change at the next sync.")
         case "team_source_read_only": return L("This is your team's knowledge base; Carry only reads it. Change it in its folder with your assistant, by the team's rules, then commit and push.")
         case "harvest_needs_own_notes": return L("Session recaps go to your own notes folder, and only the team's knowledge base is connected. Add your own notes in Settings › Note folders.")
@@ -167,9 +166,7 @@ func metaValue(_ value: String) -> String { Lang.code == "tr" ? (TR["meta." + va
 func languageName(_ vaultLanguage: String) -> String { vaultLanguage == "Turkish" ? "Türkçe" : vaultLanguage == "English" ? "English" : vaultLanguage }
 func modeTitle(_ tag: String) -> String? {
     switch tag {
-    case "semantic_jev": return T("By meaning, TypeSafe Jev checks the results", "Anlamına göre, sonuçları TypeSafe Jev kontrol eder")
     case "semantic_assistant": return T("By meaning, my own assistant checks the results", "Anlamına göre, sonuçları kendi asistanım kontrol eder")
-    case "keyword_jev": return T("By words, TypeSafe Jev checks the results", "Kelimelerine göre, sonuçları TypeSafe Jev kontrol eder")
     case "keyword_assistant": return T("By words, my own assistant checks the results", "Kelimelerine göre, sonuçları kendi asistanım kontrol eder")
     case "accurate_multilingual": return T("By meaning, a large model on this Mac checks the results", "Anlamına göre, sonuçları bu Mac'teki büyük model kontrol eder")
     default: return nil
@@ -179,9 +176,7 @@ func modeTitle(_ tag: String) -> String? {
 func presetLabel(_ preset: String) -> String {
     if let title = modeTitle(preset) { return title }
     switch preset {
-    case "semantic_jev": return T("Search by meaning + online check", "Anlama göre arama + çevrimiçi kontrol")
     case "semantic_assistant": return T("Search by meaning", "Anlama göre arama")
-    case "keyword_jev": return T("Word matching + online check", "Kelime eşleştirme + çevrimiçi kontrol")
     case "keyword_assistant": return T("Word matching", "Kelime eşleştirme")
     case "accurate_multilingual": return L("Accurate multilingual search")
     case "custom": return L("Custom configuration")
@@ -2759,47 +2754,39 @@ struct SearchSettings: View {
     @State private var topK = 8
     @State private var maxChars = 10000
     @State private var perDocument = 2
-    @State private var minScore = 0.5
     var retrieval: [String: Any] { model.settings["retrieval"] as? [String: Any] ?? [:] }
-    /// Only the fields the user changed: a hidden field (the Jev threshold under another
-    /// ranker) keeps whatever value it has.
+    /// Only the fields the user changed.
     var changes: [String: Any] {
         var out: [String: Any] = [:]
         if Int(num(retrieval, "top_k")) != topK { out["top_k"] = topK }
         if Int(num(retrieval, "max_chars")) != maxChars { out["max_chars"] = maxChars }
         if Int(num(retrieval, "max_per_document")) != perDocument { out["max_per_document"] = perDocument }
-        if abs(num(retrieval, "reranker_min_score") - minScore) > 0.001 { out["reranker_min_score"] = minScore }
         return out
     }
     var dirty: Bool {
-        Int(num(retrieval, "top_k")) != topK || Int(num(retrieval, "max_chars")) != maxChars || Int(num(retrieval, "max_per_document")) != perDocument ||
-        abs(num(retrieval, "reranker_min_score") - minScore) > 0.001
+        Int(num(retrieval, "top_k")) != topK || Int(num(retrieval, "max_chars")) != maxChars || Int(num(retrieval, "max_per_document")) != perDocument
     }
     func load() {
         preset = str(model.settings, "preset", "keyword_assistant")
         topK = Int(num(retrieval, "top_k", 8)); maxChars = Int(num(retrieval, "max_chars", 10000)); perDocument = Int(num(retrieval, "max_per_document", 2))
-        minScore = num(retrieval, "reranker_min_score", 0.5)
     }
     /// The two answers (how to find, who checks) make up the preset.
     var finder: String {
-        get { ["semantic_jev", "semantic_assistant", "accurate_multilingual"].contains(preset) ? "semantic" : "keyword" }
+        get { ["semantic_assistant", "accurate_multilingual"].contains(preset) ? "semantic" : "keyword" }
         nonmutating set { preset = Self.preset(finder: newValue, checker: checker) }
     }
     var checker: String {
-        get { preset.hasSuffix("_jev") ? "jev" : preset == "accurate_multilingual" ? "local" : "assistant" }
+        get { preset == "accurate_multilingual" ? "local" : "assistant" }
         nonmutating set { preset = Self.preset(finder: finder, checker: newValue) }
     }
-    /// The check is the owner's own assistant; the other checkers stay visible only where already in use.
+    /// The check is the owner's own assistant; the local reranker stays visible only where already in use.
     var legacyChecker: Bool {
-        let saved = str(model.settings, "preset", "")
-        return saved.hasSuffix("_jev") || saved == "accurate_multilingual"
+        str(model.settings, "preset", "") == "accurate_multilingual"
     }
     static func preset(finder: String, checker: String) -> String {
         switch (finder, checker) {
         case (_, "local"): return "accurate_multilingual"
-        case ("semantic", "jev"): return "semantic_jev"
         case ("semantic", _): return "semantic_assistant"
-        case (_, "jev"): return "keyword_jev"
         default: return "keyword_assistant"
         }
     }
@@ -2845,11 +2832,6 @@ struct SearchSettings: View {
                         Divider()
                         Text(T("2. Who checks the results?", "2. Sonuçları kim kontrol etsin?")).font(.headline)
                         Text(T("The check keeps only passages that really answer the question, so your assistant is not misled.", "Kontrol, yalnızca soruyu gerçekten yanıtlayan parçaları tutar; böylece asistanınız yanılmaz.")).font(.caption).foregroundStyle(.secondary)
-                        option(isOn: checker == "jev", title: "TypeSafe Jev", uses: [T("online service", "çevrimiçi hizmet"), T("access key", "erişim anahtarı")],
-                               short: T("Most accurate and fastest (about half a second). Needs a TypeSafe key.", "En isabetli ve en hızlı (yaklaşık yarım saniye). TypeSafe anahtarı gerekir."),
-                               long: T("A specialised service checks which passages answer the question and drops passages that try to instruct an AI. The question and up to 32 found passages go to TypeSafe in the US (secrets masked, best effort; TypeSafe says it does not train on them). In Carry's 36-question test, meaning + Jev put the right note first 34 times, the best result. Session recaps are checked there too: masked chat excerpts and note passages go to TypeSafe while they are compared with your notes.",
-                                       "Bu işe özel bir hizmet, hangi parçaların soruyu yanıtladığını kontrol eder ve yapay zekâya talimat vermeye çalışan parçaları eler. Soru ve en fazla 32 bulunan parça ABD'deki TypeSafe'e gider (gizli bilgiler elden geldiğince maskelenir; TypeSafe bunlarla model eğitmediğini belirtiyor). Carry'nin 36 soruluk testinde anlam + Jev doğru notu 34 kez ilk sıraya koydu; en iyi sonuç buydu. Oturum özetleri de orada denetlenir: notlarınızla karşılaştırılırken maskelenmiş sohbet alıntıları ve not parçaları TypeSafe'e gider."),
-                               badge: nil) { checker = "jev" }
                         option(isOn: checker == "assistant", title: T("My own assistant (Claude or GPT)", "Kendi asistanım (Claude ya da GPT)"), uses: ["Claude Code: Claude Sonnet", "Codex: GPT"],
                                short: T("No extra service or key: the assistant you already use sorts the results.", "Ek hizmet ya da anahtar yok: zaten kullandığınız asistan sonuçları ayıklar."),
                                long: T("Carry hands the assistant a few more passages and it decides which ones matter. In Claude Code a Claude model (Sonnet) does this in a helper step; in Codex, Codex's own GPT model does it. It runs on your existing subscription, with nothing extra leaving your Mac beyond what already goes to that assistant. A little slower and it uses a few more tokens per question. After a chat, the same assistant compares its drafts with your notes (already recorded or a real conflict).",
@@ -2877,7 +2859,6 @@ struct SearchSettings: View {
                         }
                     }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if preset.contains("jev") || str(model.settings, "preset", "").contains("jev") { JevForm(model: model) }
                 IndexSettings(model: model)
                 DisclosureGroup(T("Advanced", "Gelişmiş")) {
                     VStack(alignment: .leading, spacing: 16) {
@@ -2886,14 +2867,6 @@ struct SearchSettings: View {
                                 Stepper(L("Passages per search: %d", topK), value: $topK, in: 1...40)
                                 Stepper(T("Most text sent to the assistant: \(maxChars) characters", "Asistana gönderilecek en fazla metin: \(maxChars) karakter"), value: $maxChars, in: 1000...60000, step: 1000)
                                 Stepper(L("Passages from one note: %d", perDocument), value: $perDocument, in: 1...10)
-                                if str(retrieval, "reranker", "") == "jev" {
-                                    HStack {
-                                        Text(L("Jev relevance threshold"))
-                                        Slider(value: $minScore, in: 0...1, step: 0.05).frame(maxWidth: 260)
-                                        Text(String(format: "%.2f", locale: Lang.locale, minScore)).monospacedDigit()
-                                    }
-                                    Text(L("Higher returns fewer, surer passages. 0.50 is the measured default.")).font(.caption).foregroundStyle(.secondary)
-                                }
                             }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         }
                         IndexSettings(model: model, advanced: true)
@@ -3213,28 +3186,6 @@ struct Sources: View {
                 }
             }.padding(30)
         }.disabled(model.snapshot.isEmpty)
-    }
-}
-
-struct JevForm: View {
-    @ObservedObject var model: Model
-    @State private var key = ""
-    @State private var present: Bool? = nil
-    var body: some View {
-                GroupBox(L("Relevance judge · TypeSafe Jev (optional)")) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(L("Jev checks, in about half a second per search, which passages actually answer the question, and drops passages that try to instruct an AI. The question and up to 32 candidate passages (secrets masked, best effort) are sent to TypeSafe in the US; TypeSafe says it does not train on them. Without a key, your assistant's small model does this job instead.")).fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            Text(present == nil ? L("Key status unknown") : (present! ? L("Key saved in your Keychain") : L("No key saved"))).foregroundStyle(.secondary)
-                            Button(L("Check")) { model.run("jev_status") { present = $0["key_present"] as? Bool } }
-                        }
-                        HStack {
-                            SecureField(L("TypeSafe API key (console.typesafe.ai › API Keys)"), text: $key)
-                            Button(L("Save key")) { model.run("jev_key", ["key": key]) { value in key = ""; present = value["key_present"] as? Bool; model.notice = L("Key saved in your Keychain. Choose a Jev search mode above to use it.") } }.disabled(key.isEmpty)
-                        }
-                        Text(L("The key is stored in the macOS Keychain, never in Carry's workspace files.")).font(.caption).foregroundStyle(.secondary)
-                    }.padding(12).onAppear { present = model.settings["jev_key"] as? Bool }
-                }
     }
 }
 
@@ -5716,9 +5667,7 @@ let TR: [String: String] = [
     "One of the values is outside its allowed range. Check the numbers and save again.": "Değerlerden biri izin verilen aralığın dışında. Sayıları kontrol edip yeniden kaydedin.",
     "Choose a valid time for the nightly harvest.": "Gecelik oturum özeti için geçerli bir saat seçin.",
     "Add a Markdown folder or vault in Settings › Sources first.": "Önce Ayarlar › Not klasörleri'nden bir not klasörü ekleyin.",
-    "Semantic search · Jev judges": "En iyi (akıllı arama + Jev)",
     "Semantic search · your assistant checks": "Akıllı",
-    "Keyword search · Jev judges": "Basit + Jev",
     "Keyword search · your assistant checks": "Basit",
     "Accurate multilingual search": "Hassas çok dilli",
     "Choose or create a separate folder for Carry’s index and settings": "Carry'nin indeksi ve ayarları için ayrı bir klasör seçin ya da oluşturun",
@@ -5786,22 +5735,17 @@ let TR: [String: String] = [
     "Settings": "Ayarlar",
     "How Carry finds passages for Claude Code and Codex. Now: %@.": "Carry'nin Claude Code ve Codex için pasajları nasıl bulduğu. Şu an: %@.",
     "Search mode": "Arama modu",
-    "Semantic search · Jev judges (best measured; Ollama + TypeSafe key)": "Anlamsal arama · Jev değerlendirir (ölçümde en iyi; Ollama + TypeSafe anahtarı)",
     "Semantic search · your assistant checks (Ollama)": "Anlamsal arama · asistanınız kontrol eder (Ollama)",
-    "Keyword search · Jev judges (no model on this Mac; TypeSafe key)": "Anahtar kelime araması · Jev değerlendirir (bu Mac'te model yok; TypeSafe anahtarı)",
     "Keyword search · your assistant checks (no download)": "Anahtar kelime araması · asistanınız kontrol eder (indirme yok)",
     "Accurate multilingual · local relevance model, 16 GB+ Macs": "Hassas çok dilli · yerel alaka değerlendirme modeli, 16 GB+ Mac'ler",
     "Embedding only · Qwen3 Embedding 0.6B": "Yalnız embedding · Qwen3 Embedding 0.6B",
     "Embedding only · Nomic Embed Text (legacy)": "Yalnız embedding · Nomic Embed Text (eski)",
     "Apply search mode": "Arama modunu uygula",
     "Switching search mode. Semantic modes download a model and rebuild the index; you can keep using Carry.": "Arama türü değiştiriliyor. Akıllı arama bir model indirip notlarınızı yeniden tarar; bu sırada Carry'yi kullanabilirsiniz.",
-    "Semantic search uses about 0.7 GB while loaded and unloads when idle. Jev sends the question and up to 32 masked passages to TypeSafe.": "Anlamsal arama yüklüyken yaklaşık 0,7 GB kullanır, boştayken bellekten çıkar. Jev soruyu ve en fazla 32 maskelenmiş pasajı TypeSafe'e gönderir.",
     "Results handed to your assistant": "Asistanınıza verilen sonuçlar",
     "Passages per search: %d": "Arama başına metin parçası: %d",
     "Character budget: %d": "Karakter bütçesi: %d",
     "Passages from one note: %d": "Bir nottan en fazla parça: %d",
-    "Jev relevance threshold": "Jev alaka eşiği",
-    "Higher returns fewer, surer passages. 0.50 is the measured default.": "Yüksek değer daha az ama soruyla daha ilgili metin parçaları döndürür. Ölçülmüş varsayılan 0,50.",
     "Keeping the index fresh": "Aramayı güncel tutma",
     "Re-index automatically when notes change": "Notlar değişince aramayı kendiliğinden güncelle",
     "Check for changes every %d s": "Değişiklikleri %d sn'de bir kontrol et",
@@ -5850,16 +5794,6 @@ let TR: [String: String] = [
     "Choose folder and add": "Klasör seç ve ekle",
     "Choose an existing Markdown folder or create a Carry records folder": "Mevcut bir Markdown klasörü seçin ya da bir Carry kayıt klasörü oluşturun",
     "Source added. Indexing in the background.": "Kaynak eklendi. Arka planda indeksleniyor.",
-    "Relevance judge · TypeSafe Jev (optional)": "TypeSafe Jev alaka kontrolü (isteğe bağlı)",
-    "Jev checks, in about half a second per search, which passages actually answer the question, and drops passages that try to instruct an AI. The question and up to 32 candidate passages (secrets masked, best effort) are sent to TypeSafe in the US; TypeSafe says it does not train on them. Without a key, your assistant's small model does this job instead.": "Jev, her aramada yaklaşık yarım saniyede hangi metin parçalarının soruyu gerçekten yanıtladığını kontrol eder ve yapay zekâya talimat vermeye çalışan parçaları eler. Soru ve en fazla 32 parça (gizli bilgiler elden geldiğince maskelenir) ABD'deki TypeSafe'e gönderilir; TypeSafe bunlarla model eğitmediğini belirtiyor. Anahtar yoksa bu işi asistanınız kendisi yapar.",
-    "Key status unknown": "Anahtar durumu bilinmiyor",
-    "Key saved in your Keychain": "Anahtar Anahtar Zinciri'nde kayıtlı",
-    "No key saved": "Kayıtlı anahtar yok",
-    "Check": "Kontrol et",
-    "TypeSafe API key (console.typesafe.ai › API Keys)": "TypeSafe API anahtarı (console.typesafe.ai › API Keys)",
-    "Save key": "Anahtarı kaydet",
-    "Key saved in your Keychain. Choose a Jev search mode above to use it.": "Anahtar Anahtar Zinciri'ne kaydedildi. Kullanmak için yukarıdan “En iyi” aramayı seçin.",
-    "The key is stored in the macOS Keychain, never in Carry's workspace files.": "Anahtar macOS Anahtar Zinciri'nde saklanır, Carry'nin dosyalarında değil.",
     "Connect a GitHub knowledge base": "GitHub'daki bir bilgi tabanını bağla",
     "Choose a repository you can access. Carry keeps a read-only copy and checks for updates every five minutes while it is running.": "Erişiminiz olan bir repo seçin. Carry salt okunur bir kopya tutar ve çalışırken beş dakikada bir güncellemeleri kontrol eder.",
     "Sign in to GitHub": "GitHub'a giriş yap",
@@ -5896,8 +5830,6 @@ let TR: [String: String] = [
     "ago": "önce",
     "Sync now": "Şimdi eşitle",
     "Carry may write records (in a carry/ folder)": "Carry kayıt yazabilsin (carry/ klasörüne)",
-    "Passages may be sent to the Jev judge": "Pasajlar Jev değerlendiricisine gönderilebilir",
-    "Off keeps this source’s passages on this Mac; they are returned unjudged.": "Kapalıysa bu kaynağın pasajları bu Mac'te kalır ve değerlendirilmeden döner.",
     "Excluded paths or patterns, separated by commas": "Aramaya dahil edilmeyecek klasör ya da dosyalar, virgülle ayırın",
     "Excluded files stay visible in Vault but are never searched. Examples: +, x, workbench, *_index.md": "Hariç tutulan dosyalar Vault'ta görünür ama asla aranmaz. Örnekler: +, x, workbench, *_index.md",
     "Save": "Kaydet",
@@ -5912,7 +5844,6 @@ let TR: [String: String] = [
     "Search your knowledge": "Notlarınızda arayın",
     "Try a real question and inspect the passages your assistant will receive.": "Gerçek bir soru deneyin ve asistanınızın alacağı pasajları inceleyin.",
     "Ask a question in Turkish or English": "Türkçe ya da İngilizce bir soru yazın",
-    "judged by %@": "değerlendiren: %@",
     "%@ candidates rejected": "%@ aday elendi",
     "No sufficiently relevant evidence found. Try a more specific question or check the included files.": "Bu soruyla yeterince ilgili bir not bulunamadı. Daha belirli bir soru deneyin.",
     "The index is not ready yet. Check the background task status.": "Arama henüz hazır değil; Carry notlarınızı tarıyor. Biraz sonra tekrar deneyin.",
@@ -6010,7 +5941,6 @@ let TR: [String: String] = [
     "Replace the other workspace’s nightly harvest?": "Diğer kurulumun gecelik özeti değiştirilsin mi?",
     "Replace": "Değiştir",
     "There is one nightly harvest per Mac user. The other workspace stops harvesting at night; its chat-end hooks keep working.": "Her Mac kullanıcısı için tek bir gecelik özet olabilir. Diğer kurulum geceleri özet çıkarmayı bırakır; sohbet sonu özetleri çalışmaya devam eder.",
-    "Off: this source’s passages are never sent to Jev. Search results can still reach your connected assistant and the model it uses.": "Kapalıysa bu kaynağın pasajları Jev'e hiç gönderilmez. Arama sonuçları yine de bağlı asistanınıza ve onun kullandığı modele iletilebilir.",
     "Relevance %@": "Alaka puanı %@",
     "No decision proposals waiting for approval.": "Onay bekleyen karar önerisi yok.",
     "Proposals come from connected clients (carry_propose). Harvest drafts and draft notes live in the vault instead.": "Öneriler bağlı asistanlardan gelir. Oturum özetleri ve taslaklar ise Notlar sayfasında durur.",
@@ -6043,9 +5973,7 @@ let TR: [String: String] = [
 // Plainer English wording for keys whose original text uses internal terms.
 let EN: [String: String] = [
     "Core stopped. Refresh to reconnect; check the result before repeating a write.": "Carry's background service stopped. Press Refresh to reconnect; if you were saving something, check it before trying again.",
-    "Semantic search · Jev judges": "Best (smart search + Jev)",
     "Semantic search · your assistant checks": "Smart",
-    "Keyword search · Jev judges": "Simple + Jev",
     "Keyword search · your assistant checks": "Simple",
     "Show in Vault": "Show in Notes",
     "Read in Vault": "Read in Notes",

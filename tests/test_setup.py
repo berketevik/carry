@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import _support  # noqa: F401
-from carry import cli, jev, setup_wizard
+from carry import cli, setup_wizard
 from carry.config import Workspace
 
 
@@ -17,7 +17,6 @@ class SetupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
-        key = patch.object(jev, 'api_key', return_value=None); key.start(); self.addCleanup(key.stop)
 
     def test_defaults_create_workspace_vault_and_index_without_questions(self):
         out = io.StringIO()
@@ -72,8 +71,8 @@ class SetupTest(unittest.TestCase):
 
     def test_search_presets(self):
         from carry import models
-        self.assertEqual(models.search_preset(True, 'jev'), 'semantic_jev')
-        self.assertEqual(models.search_preset(False, 'assistant'), 'keyword_assistant')
+        self.assertEqual(models.search_preset(True), 'semantic_assistant')
+        self.assertEqual(models.search_preset(False), 'keyword_assistant')
 
     def test_two_answers_connect_an_existing_folder_read_only(self):
         notes = self.base / 'notes'; notes.mkdir()
@@ -169,12 +168,6 @@ class SetupTest(unittest.TestCase):
             code, out, ws = self.run_team(['2', '1'], team='acme/okb')
         self.assertEqual(code, 1)
         self.assertIn('gh auth login', out)
-
-    def test_a_stored_jev_key_does_not_change_who_checks_results(self):
-        with redirect_stdout(io.StringIO()), patch.object(jev, 'api_key', return_value='stored'):
-            setup_wizard.run(state_dir=str(self.base / 'ws'), assume_yes=True, vault_path=str(self.base / 'Vault'),
-                             animation=False, semantic_default=False, app=False)
-        self.assertEqual(Workspace.load(self.base / 'ws').retrieval.reranker, 'off')
 
     def test_icloud_documents_are_flagged(self):
         home = self.base / 'home'
