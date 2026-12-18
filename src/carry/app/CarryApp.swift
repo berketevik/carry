@@ -341,11 +341,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// İşleriniz: the signed-in person's work from Trello, the team notes and accepted chat items.
     @Published var work: [String: Any] = [:]
     func loadWork() { run("work", clearError: false, quiet: true) { value in if !same(value, self.work) { self.work = value } } }
+    /// Projects: the owner's effort notes as the core reads them; asked again every minute while the page is open.
+    @Published var efforts: [String: Any] = [:]
+    private var effortsAsked = Date.distantPast
+    func loadEfforts() {
+        effortsAsked = Date()
+        run("efforts", clearError: false, quiet: true) { value in if !same(value, self.efforts) { self.efforts = value } }
+    }
     /// After the profile or Trello changed: everything that depends on who is signed in.
     func profileChanged(_ value: [String: Any]) { profile = value; loadTrello(); loadWork() }
     func tick() {
         guard !workspace.isEmpty, !busy else { return }
         if Date().timeIntervalSince(trelloAsked) > 60 { loadTrello(); loadWork() }
+        if page == "Projects" && Date().timeIntervalSince(effortsAsked) > 60 { loadEfforts() }
         if trelloWaiting {
             run("trello_login_status", clearError: false, quiet: true) { value in
                 if !same(value, self.trelloLogin) { self.trelloLogin = value }
@@ -469,6 +477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if self.sources.isEmpty { self.onboarding = true }
             self.loadAssistants()
             self.loadSettings(); self.loadVault(); self.reloadNote(); self.loadTrello(); self.loadProfile(); self.loadWork()
+            if self.page == "Projects" { self.loadEfforts() }
             self.run("harvest_status", clearError: false, quiet: true) { self.harvest = $0 }
             if ProcessInfo.processInfo.environment["CARRY_MEASURE_STARTUP"] == "1" { print("carry_workspace_ready"); fflush(stdout) }
         }
@@ -911,6 +920,7 @@ var versionLabel: String? {
 func pageName(_ key: String) -> String {
     switch key {
     case "Overview": return T("Home", "Ana sayfa")
+    case "Projects": return T("Projects", "Projeler")
     case "Vault": return T("Notes", "Notlar")
     case "Graph": return T("Map", "Harita")
     case "Search": return T("Search notes", "Notlarda ara")
@@ -2146,6 +2156,612 @@ struct WorkRow: View {
         Button { openWork(model, b) } label: {
             Text(label(b)).font(.caption).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 2).background(Color.secondary.opacity(0.12)).clipShape(Capsule())
         }.buttonStyle(.plain).help(T("Open", "Aç"))
+    }
+}
+
+// MARK: - Projects
+
+/// Projects: the owner's effort notes (`type: effort`) and what they record about progress. The
+/// core reads them (`efforts`); this page writes nothing. A field a note does not have is not shown.
+let intensityOrder = ["on", "ongoing", "simmering", "sleeping"]
+func intensityName(_ key: String) -> String {
+    switch key {
+    case "on": return T("Active", "Aktif")
+    case "ongoing": return T("Ongoing", "Süregelen")
+    case "simmering": return T("Simmering", "Alttan kaynayan")
+    case "sleeping": return T("Sleeping", "Uykuda")
+    case "done": return T("Done", "Tamamlanan")
+    case "": return T("No intensity", "Yoğunluk yazılmamış")
+    default: return key
+    }
+}
+func intensityHint(_ key: String) -> String {
+    switch key {
+    case "on": return T("being worked on now", "şu an üzerinde çalışılan")
+    case "ongoing": return T("recurring, always running", "periyodik, sürekli akan")
+    case "simmering": return T("touched now and then", "arada bir dokunulan")
+    case "sleeping": return T("paused, not closed", "kapanmamış ama durmuş")
+    default: return ""
+    }
+}
+func intensityColor(_ key: String) -> Color {
+    switch key {
+    case "on": return .green
+    case "ongoing": return .teal
+    case "simmering": return .orange
+    case "done": return .blue
+    default: return .gray
+    }
+}
+func stageName(_ key: String) -> String {
+    switch key {
+    case "active": return T("In progress", "Devam ediyor")
+    case "blocked": return T("Blocked", "Engelli")
+    case "done": return T("Done", "Tamamlandı")
+    case "handed-off": return T("Handed off", "Devredildi")
+    case "needs-review": return T("Needs review", "Gözden geçirilmeli")
+    default: return key
+    }
+}
+func stageColor(_ key: String) -> Color {
+    switch key {
+    case "active": return .green
+    case "blocked": return .red
+    case "done": return .blue
+    case "needs-review": return .orange
+    default: return .secondary
+    }
+}
+func hoursText(_ hours: Double) -> String {
+    let f = NumberFormatter(); f.locale = Lang.locale; f.minimumFractionDigits = 0; f.maximumFractionDigits = 1
+    return (f.string(from: NSNumber(value: hours)) ?? "\(hours)") + T(" h", " sa")
+}
+/// Whole days from an ISO day to today.
+func daysSince(_ iso: String) -> Int? {
+    let parse = DateFormatter(); parse.locale = Locale(identifier: "en_US_POSIX"); parse.dateFormat = "yyyy-MM-dd"
+    guard iso.count >= 10, let day = parse.date(from: String(iso.prefix(10))) else { return nil }
+    let cal = Calendar.current
+    return cal.dateComponents([.day], from: cal.startOfDay(for: day), to: cal.startOfDay(for: Date())).day
+}
+/// "today", "3 days ago", "2 weeks ago" for an ISO day.
+func daysAgo(_ iso: String) -> String {
+    guard let d = daysSince(iso) else { return "" }
+    if d <= 0 { return T("today", "bugün") }
+    if d == 1 { return T("yesterday", "dün") }
+    if d < 14 { return T("\(d) days ago", "\(d) gün önce") }
+    if d < 60 { let w = Int((Double(d) / 7).rounded()); return T("\(w) weeks ago", "\(w) hafta önce") }
+    if d < 365 { let m = Int((Double(d) / 30).rounded()); return T("\(m) months ago", "\(m) ay önce") }
+    let y = Int((Double(d) / 365).rounded()); return T("\(y) years ago", "\(y) yıl önce")
+}
+/// What the latest activity of an effort was read from.
+func evidenceName(_ key: String) -> String {
+    switch key {
+    case "log": return T("time log entry", "efor kaydı")
+    case "source": return T("dated source", "tarihli kaynak")
+    case "generated": return T("last written (generated.at)", "son yazım (generated.at)")
+    case "recap": return T("chat or meeting item", "sohbet ya da toplantı maddesi")
+    case "created": return T("created", "oluşturulma")
+    default: return key
+    }
+}
+func flagTitle(_ code: String) -> String {
+    switch code {
+    case "done_with_open": return T("Marked done, with open boxes", "Tamamlandı görünüyor ama açık madde var")
+    case "review_by_passed": return T("Review date passed (review_by)", "Gözden geçirme tarihi geçti (review_by)")
+    case "stale": return T("Stale (stale_after passed)", "Bayatladı (stale_after geçti)")
+    case "quiet": return T("Marked active, nothing dated for a month", "Aktif görünüyor ama bir aydır tarihli hareket yok")
+    default: return code
+    }
+}
+func flagText(_ f: [String: Any]) -> String {
+    switch str(f, "code", "") {
+    case "done_with_open": let n = Int(num(f, "count")); return T("Marked done, but \(n) boxes are still open", "Tamamlandı görünüyor ama \(n) madde açık")
+    case "review_by_passed": return T("Its review date passed on \(str(f, "day", ""))", "Gözden geçirme tarihi \(str(f, "day", "")) günü geçti")
+    case "stale": return T("Stale since \(str(f, "day", ""))", "\(str(f, "day", "")) tarihinden beri bayat")
+    case "quiet": let n = Int(num(f, "days")); return T("Marked active, but nothing dated for \(n) days", "Aktif görünüyor ama \(n) gündür tarihli bir hareket yok")
+    default: return str(f, "code", "")
+    }
+}
+func carryStateName(_ key: String) -> (String, Color) {
+    switch key {
+    case "accepted": return (T("accepted", "onaylandı"), .green)
+    case "unsure": return (T("unsure", "emin değil"), .secondary)
+    default: return (T("in review", "incelemede"), .orange)
+    }
+}
+func effortList(_ value: [String: Any], _ key: String) -> [[String: Any]] { value[key] as? [[String: Any]] ?? [] }
+func effortDone(_ e: [String: Any]) -> Bool { str(e, "stage", "") == "done" }
+
+struct EffortRef: Identifiable { let id: String }
+
+struct ProjectsView: View {
+    @ObservedObject var model: Model
+    var scrolls = true
+    @AppStorage("projectsTab") private var tab = "projects"
+    @AppStorage("projectsTag") private var tag = ""
+    @AppStorage("projectsShowAll") private var showAll = false
+    @State private var query = ""
+    @State private var intensity = ""   // a summary tile picked
+    @State private var stage = ""
+    @State private var closed: Set<String> = []
+    @State private var selected: EffortRef?
+    var all: [[String: Any]] { effortList(model.efforts, "efforts") }
+    var tags: [String] { model.efforts["tags"] as? [String] ?? [] }
+    var sourceId: String { str(model.efforts, "source_id", "") }
+    var scoped: [[String: Any]] { tag.isEmpty ? all : all.filter { ($0["tags"] as? [String] ?? []).contains(tag) } }
+    var shown: [[String: Any]] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased(with: Lang.locale)
+        return scoped.filter { e in
+            if intensity == "done" { if !effortDone(e) { return false } }
+            else if !intensity.isEmpty && (str(e, "intensity", "") != intensity || effortDone(e)) { return false }
+            if !stage.isEmpty && str(e, "stage", "") != stage { return false }
+            if q.isEmpty { return true }
+            let text = ["title", "description", "next_action", "waiting_on"].map { str(e, $0, "") }.joined(separator: " ")
+                + " " + (e["tags"] as? [String] ?? []).joined(separator: " ")
+            return text.lowercased(with: Lang.locale).contains(q)
+        }
+    }
+    var body: some View {
+        Group {
+            if scrolls { ScrollView { page } } else { page }
+        }
+        .onAppear { model.loadEfforts() }
+        .sheet(item: $selected) { ref in ProjectDetail(model: model, path: ref.id) }
+    }
+    var page: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(pageName("Projects")).font(.largeTitle.bold())
+                Text(T("Your effort notes (type: effort): where each stands, what comes next, how much time went in. The page follows your notes as they change; Carry changes none of them.",
+                       "Efor notlarınız (type: effort): her biri ne durumda, sırada ne var, ne kadar emek gitti. Sayfa notlarınız değiştikçe kendini günceller; Carry hiçbirini değiştirmez."))
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.efforts.isEmpty {
+                ProgressView().controlSize(.small)
+            } else if all.isEmpty {
+                Text(T("No effort notes yet. A note with `type: effort` in its frontmatter (the Effort template) shows up here.",
+                       "Henüz efor notu yok. Frontmatter'ında `type: effort` olan notlar (Efor şablonu) burada görünür."))
+                    .foregroundStyle(.secondary)
+            } else {
+                tiles
+                HStack(spacing: 12) {
+                    Picker("", selection: $tab) {
+                        Text(T("Projects", "Projeler")).tag("projects")
+                        Text(T("Timeline", "Akış")).tag("timeline")
+                        Text(T("Worth a look", "Gözden geçir") + countSuffix(scoped.filter { !($0["flags"] as? [Any] ?? []).isEmpty }.count)).tag("review")
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    if !tags.isEmpty {
+                        Picker(T("Tag", "Etiket"), selection: $tag) {
+                            Text(T("All tags", "Tüm etiketler")).tag("")
+                            ForEach(tags, id: \.self) { t in Text("#" + t).tag(t) }
+                        }.labelsHidden().fixedSize()
+                    }
+                    Spacer()
+                }
+                switch tab {
+                case "timeline": ProjectTimeline(model: model, rows: timelineRows, open: open)
+                case "review": reviewList
+                default: projectList
+                }
+            }
+        }.padding(30).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    func countSuffix(_ n: Int) -> String { n > 0 ? " (\(n))" : "" }
+    func open(_ path: String) { selected = EffortRef(id: path) }
+    var timelineRows: [[String: Any]] {
+        let paths = Set(scoped.map { str($0, "path", "") })
+        return effortList(model.efforts, "timeline").filter { paths.contains(str($0, "path", "")) }
+    }
+
+    // Summary tiles: open efforts by intensity, the blocked and the done ones, this week's logged time.
+    var tiles: some View {
+        let open = scoped.filter { !effortDone($0) }
+        let week = timelineRows.filter { (daysSince(str($0, "day", "")) ?? 99) < 7 }
+        let weekHours = week.reduce(0.0) { $0 + num($1, "hours") }
+        let missing = week.filter { $0["hours"] == nil || $0["hours"] is NSNull }.count
+        return FlowLayout(spacing: 10) {
+            ForEach(intensityOrder, id: \.self) { key in
+                tile(key, count: open.filter { str($0, "intensity", "") == key }.count, label: intensityName(key), color: intensityColor(key), picked: intensity == key && stage.isEmpty) {
+                    stage = ""; intensity = intensity == key ? "" : key; tab = "projects"
+                    if key == "sleeping" { showAll = true }
+                }
+            }
+            let blocked = open.filter { str($0, "stage", "") == "blocked" }.count
+            if blocked > 0 {
+                tile("blocked", count: blocked, label: stageName("blocked"), color: .red, picked: stage == "blocked") {
+                    intensity = ""; stage = stage == "blocked" ? "" : "blocked"; tab = "projects"
+                }
+            }
+            tile("done", count: scoped.filter(effortDone).count, label: intensityName("done"), color: .blue, picked: intensity == "done") {
+                stage = ""; intensity = intensity == "done" ? "" : "done"; showAll = true; tab = "projects"
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(hoursText(weekHours)).font(.title2.weight(.semibold))
+                Text(T("logged in the last 7 days", "son 7 günde kayıtlı efor") + (missing > 0 ? T(" · \(missing) without a duration", " · \(missing) kayıtta süre yok") : ""))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.padding(12).frame(width: 190, height: 74, alignment: .topLeading)
+                .background(Color.secondary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+    func tile(_ key: String, count: Int, label: String, color: Color, picked: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(count)").font(.title2.weight(.semibold))
+                HStack(spacing: 5) { Circle().fill(color).frame(width: 7, height: 7); Text(label).font(.caption).foregroundStyle(.secondary) }
+            }.padding(12).frame(width: 130, height: 74, alignment: .topLeading)
+                .background(Color.secondary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(picked ? Color.accentColor : .clear, lineWidth: 2))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(T("Show only these", "Yalnız bunları göster"))
+    }
+
+    // Efforts grouped by intensity; the sleeping and the done ones on request.
+    var projectList: some View {
+        let list = shown
+        var groups: [(String, [[String: Any]])] = intensityOrder.map { key in (key, list.filter { str($0, "intensity", "") == key && !effortDone($0) }) }
+        let other = list.filter { !intensityOrder.contains(str($0, "intensity", "")) && !effortDone($0) }
+        if !other.isEmpty { groups.append(("", other)) }
+        groups.append(("done", list.filter(effortDone)))
+        let hidden: (String) -> Bool = { key in (key == "sleeping" || key == "done") && !showAll && intensity != key }
+        let hiddenCount = groups.filter { hidden($0.0) }.reduce(0) { $0 + $1.1.count }
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                TextField(T("Search projects: title, next step, tag…", "Projelerde ara: başlık, sıradaki adım, etiket…"), text: $query)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 340)
+                Toggle(T("Sleeping and done", "Uykudakiler ve tamamlananlar"), isOn: $showAll).toggleStyle(.checkbox)
+                if !intensity.isEmpty || !stage.isEmpty {
+                    Button { intensity = ""; stage = "" } label: {
+                        Label(stage.isEmpty ? intensityName(intensity) : stageName(stage), systemImage: "xmark.circle.fill")
+                    }.buttonStyle(.borderless).help(T("Show all", "Tümünü göster"))
+                }
+                Spacer()
+            }
+            let visible = groups.filter { !$0.1.isEmpty && !hidden($0.0) }
+            ForEach(visible.indices, id: \.self) { i in section(visible[i].0, sorted(visible[i].1)) }
+            if list.isEmpty { Text(T("No project matches.", "Eşleşen proje yok.")).foregroundStyle(.secondary) }
+            if hiddenCount > 0 {
+                Text(T("\(hiddenCount) sleeping or done projects are hidden.", "\(hiddenCount) uykudaki ya da tamamlanmış proje gizli."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+    func sorted(_ list: [[String: Any]]) -> [[String: Any]] {
+        list.sorted { a, b in
+            let pa = Int(str(a, "priority", "")) ?? 9, pb = Int(str(b, "priority", "")) ?? 9
+            if pa != pb { return pa < pb }
+            return str(a, "activity", "") > str(b, "activity", "")
+        }
+    }
+    func section(_ key: String, _ items: [[String: Any]]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                if closed.contains(key) { closed.remove(key) } else { closed.insert(key) }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: closed.contains(key) ? "chevron.right" : "chevron.down").font(.caption).foregroundStyle(.secondary).frame(width: 10)
+                    Circle().fill(intensityColor(key)).frame(width: 8, height: 8)
+                    Text(intensityName(key)).font(.headline)
+                    Text("\(items.count)").foregroundStyle(.secondary)
+                    if !intensityHint(key).isEmpty { Text("· " + intensityHint(key)).font(.callout).foregroundStyle(.tertiary) }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if !closed.contains(key) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 560), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+                    ForEach(items.indices, id: \.self) { i in
+                        ProjectCard(effort: items[i]) { open(str(items[i], "path", "")) }
+                    }
+                }
+            }
+        }
+    }
+
+    // What the notes say is worth a look, grouped; Carry changes nothing.
+    var reviewList: some View {
+        let codes = ["quiet", "done_with_open", "review_by_passed", "stale"]
+        let flagged = scoped.filter { !($0["flags"] as? [Any] ?? []).isEmpty }
+        return VStack(alignment: .leading, spacing: 16) {
+            Text(T("Carry changes no note. These are places in your effort notes worth a look; fix them in the note and this page follows.",
+                   "Carry hiçbir notu değiştirmez. Bunlar efor notlarınızda gözden geçirmeye değer yerler; düzeltmeyi notta yaparsınız, sayfa kendini günceller."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if flagged.isEmpty { Text(T("Nothing to look at.", "Gözden geçirilecek bir şey yok.")).foregroundStyle(.secondary) }
+            ForEach(codes, id: \.self) { code in
+                let hits = flagged.compactMap { e -> ([String: Any], [String: Any])? in
+                    guard let f = effortList(e, "flags").first(where: { str($0, "code", "") == code }) else { return nil }
+                    return (e, f)
+                }
+                if !hits.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack { Text(flagTitle(code)).font(.headline); Text("\(hits.count)").foregroundStyle(.secondary) }
+                        ForEach(hits.indices, id: \.self) { i in
+                            HStack(alignment: .firstTextBaseline) {
+                                Button(str(hits[i].0, "title", "")) { open(str(hits[i].0, "path", "")) }.buttonStyle(.link)
+                                Text(flagText(hits[i].1)).font(.callout).foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ProjectCard: View {
+    let effort: [String: Any]
+    let open: () -> Void
+    var checks: [String: Any] { effort["checks"] as? [String: Any] ?? [:] }
+    var body: some View {
+        let stage = str(effort, "stage", ""), next = str(effort, "next_action", ""), waiting = str(effort, "waiting_on", "")
+        let description = str(effort, "description", "")
+        return Button(action: open) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    if !stage.isEmpty { Badge(text: stageName(stage), color: stageColor(stage)) }
+                    if !stage.isEmpty && effort["review_required"] as? Bool == true { Unverified() }
+                    Spacer()
+                    Text(daysAgo(str(effort, "activity", ""))).font(.caption).foregroundStyle(.secondary)
+                        .help(T("Latest activity: ", "Son hareket: ") + str(effort, "activity", "") + " (" + evidenceName(str(effort, "activity_from", "")) + ")")
+                }
+                Text(str(effort, "title", "")).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                if !next.isEmpty {
+                    (Text(T("Next: ", "Sıradaki: ")).fontWeight(.semibold).foregroundColor(.primary) + Text(inline(next)))
+                        .font(.callout).foregroundColor(.secondary).lineLimit(2)
+                }
+                if !waiting.isEmpty {
+                    (Text(T("Waiting for: ", "Bekleniyor: ")).fontWeight(.semibold).foregroundColor(.orange) + Text(inline(waiting)))
+                        .font(.callout).foregroundColor(.secondary).lineLimit(2)
+                }
+                if next.isEmpty && waiting.isEmpty && !description.isEmpty {
+                    Text(inline(description)).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                footer
+            }.padding(13).frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
+                .background(Color.secondary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+    var footer: some View {
+        let done = Int(num(checks, "done")), open = Int(num(checks, "open"))
+        let entries = Int(num(effort, "entries")), hours = num(effort, "hours")
+        let chats = effortList(effort, "carry").count, flags = effortList(effort, "flags")
+        return HStack(spacing: 14) {
+            if done + open > 0 {
+                HStack(spacing: 6) {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.2))
+                        Capsule().fill(Color.green).frame(width: 50 * CGFloat(done) / CGFloat(done + open))
+                    }.frame(width: 50, height: 4)
+                    Text(T("\(done)/\(done + open) boxes", "\(done)/\(done + open) madde"))
+                }.help(T("Ticked boxes / all boxes", "İşaretli madde / tüm maddeler"))
+            }
+            if entries > 0 {
+                Label(hours > 0 ? hoursText(hours) : T("\(entries) entries", "\(entries) kayıt"), systemImage: "clock")
+                    .help(T("Sum of the time log's \(entries) entries", "Efor kaydındaki \(entries) satırın toplamı"))
+            }
+            if chats > 0 { Label("\(chats)", systemImage: "bubble.left").help(T("Chat and meeting items linked to this note", "Bu nota bağlanan sohbet ve toplantı maddeleri")) }
+            if !flags.isEmpty { Label("\(flags.count)", systemImage: "exclamationmark.triangle").foregroundStyle(.orange).help(flags.map(flagText).joined(separator: "\n")) }
+            Spacer(minLength: 0)
+        }.font(.caption).foregroundStyle(.secondary).labelStyle(.titleAndIcon)
+    }
+}
+
+/// The stage as recorded, not yet checked against a source (`review_required`).
+struct Unverified: View {
+    var body: some View {
+        Text(T("unverified", "doğrulanmadı")).font(.caption2).foregroundStyle(.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [2, 2])))
+            .help(T("The stage has not been checked against a source yet (review_required).", "Aşama henüz bir kaynakla doğrulanmadı (review_required)."))
+    }
+}
+
+/// What was done, day by day, from the effort notes' time logs.
+struct ProjectTimeline: View {
+    @ObservedObject var model: Model
+    let rows: [[String: Any]]
+    let open: (String) -> Void
+    var body: some View {
+        let cal = Calendar(identifier: .iso8601)
+        let today = Date()
+        let weekStart = cal.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+        let sinceWeek = cal.dateComponents([.day], from: weekStart, to: cal.startOfDay(for: today)).day ?? 0
+        let monthDay = cal.component(.day, from: today) - 1
+        let sums: [(String, [[String: Any]])] = [
+            (T("This week", "Bu hafta"), rows.filter { (daysSince(str($0, "day", "")) ?? 999) <= sinceWeek }),
+            (T("Last week", "Geçen hafta"), rows.filter { let d = daysSince(str($0, "day", "")) ?? 999; return d > sinceWeek && d <= sinceWeek + 7 }),
+            (T("This month", "Bu ay"), rows.filter { (daysSince(str($0, "day", "")) ?? 999) <= monthDay }),
+            (T("Last 30 days", "Son 30 gün"), rows.filter { (daysSince(str($0, "day", "")) ?? 999) < 30 }),
+        ]
+        let recent = rows.filter { (daysSince(str($0, "day", "")) ?? 999) <= 60 }
+        let days = Array(Set(recent.map { str($0, "day", "") })).sorted(by: >)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                ForEach(sums.indices, id: \.self) { i in
+                    let missing = sums[i].1.filter { $0["hours"] == nil || $0["hours"] is NSNull }.count
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(sums[i].0).font(.caption).foregroundStyle(.secondary)
+                        Text(hoursText(sums[i].1.reduce(0.0) { $0 + num($1, "hours") })).font(.title3.weight(.semibold))
+                        if missing > 0 { Text(T("\(missing) without a duration", "\(missing) kayıtta süre yok")).font(.caption2).foregroundStyle(.orange) }
+                    }.padding(10).frame(minWidth: 120, alignment: .leading).background(Color.secondary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            Text(T("From the time logs in your effort notes, the last 60 days. Durations as the notes give them; only the duration at the start of a cell is read, and an entry without one (or with a range) adds nothing.",
+                   "Efor notlarınızdaki zaman kayıtlarından, son 60 gün. Süreler notlarda yazıldığı gibi; yalnız hücrenin başındaki süre okunur, süresi olmayan ya da aralık olarak yazılmış kayıt toplama girmez."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if days.isEmpty { Text(T("No time logged in the last 60 days.", "Son 60 günde efor kaydı yok.")).foregroundStyle(.secondary) }
+            ForEach(days, id: \.self) { day in
+                let entries = recent.filter { str($0, "day", "") == day }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(dayLabel(day, weekday: true)).font(.headline)
+                        let total = entries.reduce(0.0) { $0 + num($1, "hours") }
+                        if total > 0 { Text(hoursText(total)).foregroundStyle(.secondary) }
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(entries.indices, id: \.self) { i in
+                            TimelineRow(row: entries[i]) { open(str(entries[i], "path", "")) }
+                            if i < entries.count - 1 { Divider() }
+                        }
+                    }.padding(.horizontal, 12).background(Color.secondary.opacity(0.05)).clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+    }
+}
+
+struct TimelineRow: View {
+    let row: [String: Any]
+    let open: () -> Void
+    var body: some View {
+        let hours = row["hours"] as? NSNumber
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Button(action: open) { Text(str(row, "title", "")).fontWeight(.semibold).multilineTextAlignment(.leading).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+                .buttonStyle(.plain).frame(width: 230, alignment: .leading).help(T("Open the project", "Projeyi aç"))
+            Text(hours.map { hoursText($0.doubleValue) } ?? str(row, "duration", "")).foregroundStyle(.secondary).frame(width: 60, alignment: .trailing)
+            Text(inline(str(row, "text", ""))).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        }.font(.callout).padding(.vertical, 8)
+    }
+}
+
+/// One effort in full: its fields, open boxes, time log and the chat items linked to it.
+struct ProjectDetail: View {
+    @ObservedObject var model: Model
+    let path: String
+    var scrolls = true
+    @Environment(\.dismiss) private var dismiss
+    var effort: [String: Any] { effortList(model.efforts, "efforts").first { str($0, "path", "") == path } ?? [:] }
+    var sourceId: String { str(model.efforts, "source_id", "") }
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                Text(str(effort, "title", "")).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(T("Open note", "Notu aç")) { dismiss(); model.openNote(path, source: sourceId.isEmpty ? nil : sourceId) }
+                Button(T("Close", "Kapat")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding(20)
+            Divider()
+            if scrolls { ScrollView { content } } else { content }
+        }.frame(minWidth: 600, idealWidth: 680, minHeight: 480, idealHeight: 720)
+        // A [[link]] in the text opens its note.
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "carry-note" else { return .systemAction }
+            dismiss()
+            model.followLink(url.absoluteString.dropFirst("carry-note:".count).removingPercentEncoding ?? "", source: sourceId, from: path)
+            return .handled
+        })
+    }
+    var content: some View {
+        let checks = effort["checks"] as? [String: Any] ?? [:]
+        let openItems = checks["open_items"] as? [String] ?? [], doneItems = checks["done_items"] as? [String] ?? []
+        let rows = effortList(effort, "rows"), chats = effortList(effort, "carry"), flags = effortList(effort, "flags")
+        let tags = effort["tags"] as? [String] ?? []
+        return VStack(alignment: .leading, spacing: 20) {
+            if !tags.isEmpty || effort["draft"] as? Bool == true {
+                FlowLayout(spacing: 6) {
+                    ForEach(tags, id: \.self) { Badge(text: "#" + $0) }
+                    if effort["draft"] as? Bool == true { Badge(text: T("draft note", "taslak not")) }
+                }
+            }
+            let description = str(effort, "description", "")
+            if !description.isEmpty { Text(inline(description)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            fields
+            if !flags.isEmpty {
+                block(T("Worth a look", "Gözden geçirilecek")) {
+                    ForEach(flags.indices, id: \.self) { i in Label(flagText(flags[i]), systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                }
+            }
+            if !openItems.isEmpty || !doneItems.isEmpty {
+                let done = Int(num(checks, "done")), open = Int(num(checks, "open"))
+                block(T("Checklist · \(done)/\(done + open) ticked", "Checklist · \(done)/\(done + open) işaretli")) {
+                    ForEach(openItems.indices, id: \.self) { i in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { Image(systemName: "square").foregroundStyle(.secondary); Text(inline(openItems[i])).fixedSize(horizontal: false, vertical: true) }
+                    }
+                    if !doneItems.isEmpty {
+                        DisclosureGroup(T("Last \(doneItems.count) ticked", "Son işaretlenen \(doneItems.count) madde")) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(doneItems.indices.reversed()), id: \.self) { i in
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) { Image(systemName: "checkmark.square.fill").foregroundStyle(.green); Text(inline(doneItems[i])).fixedSize(horizontal: false, vertical: true) }
+                                }
+                            }.padding(.top, 6)
+                        }.foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !rows.isEmpty {
+                let missing = Int(num(effort, "missing"))
+                block(T("Time log · ", "Efor kayıtları · ") + hoursText(num(effort, "hours")) + T(" in \(Int(num(effort, "entries"))) entries", " · \(Int(num(effort, "entries"))) kayıt")
+                      + (missing > 0 ? T(" · \(missing) without a duration", " · \(missing) kayıtta süre yok") : "")) {
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+                        ForEach(rows.indices, id: \.self) { i in
+                            GridRow {
+                                Text(str(rows[i], "date", "")).foregroundStyle(.secondary).fixedSize()
+                                Text(str(rows[i], "duration", "")).foregroundStyle(.secondary).fixedSize()
+                                Text(inline(str(rows[i], "text", ""))).fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }.font(.callout)
+                        }
+                    }
+                }
+            }
+            block(T("From chats and meetings · last 45 days", "Sohbet ve toplantılardan · son 45 gün")) {
+                if chats.isEmpty {
+                    Text(T("No chat or meeting item is linked to this note.", "Bu nota bağlanan sohbet ya da toplantı maddesi yok.")).foregroundStyle(.secondary)
+                }
+                ForEach(chats.indices, id: \.self) { i in ChatItemRow(model: model, item: chats[i], sourceId: sourceId) { dismiss() } }
+            }
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    var fields: some View {
+        let intensity = str(effort, "intensity", ""), stage = str(effort, "stage", "")
+        let activity = str(effort, "activity", "")
+        var pairs: [(String, String)] = []
+        func add(_ label: String, _ value: String) { if !value.isEmpty { pairs.append((label, value)) } }
+        add(T("Intensity", "Yoğunluk"), intensity.isEmpty ? "" : intensityName(intensity))
+        add(T("Stage", "Aşama"), stage.isEmpty ? "" : stageName(stage) + (effort["review_required"] as? Bool == true ? T(" (unverified)", " (doğrulanmadı)") : ""))
+        add(T("Why this stage", "Aşama dayanağı"), str(effort, "stage_basis", ""))
+        add(T("Next", "Sıradaki"), str(effort, "next_action", ""))
+        add(T("Waiting for", "Bekleniyor"), str(effort, "waiting_on", ""))
+        add(T("Priority", "Öncelik"), str(effort, "priority", "") + (str(effort, "focus_week", "").isEmpty ? "" : T(" · focus week ", " · odak haftası ") + str(effort, "focus_week", "")))
+        add(T("Latest activity", "Son hareket"), activity.isEmpty ? "" : daysAgo(activity) + " · " + activity + " (" + evidenceName(str(effort, "activity_from", "")) + ")")
+        add(T("Review by", "Gözden geçirme"), str(effort, "review_by", ""))
+        add(T("Started", "Başlangıç"), str(effort, "created", ""))
+        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 8) {
+            ForEach(pairs.indices, id: \.self) { i in
+                GridRow {
+                    Text(pairs[i].0).foregroundStyle(.secondary).gridColumnAlignment(.leading)
+                    Text(inline(pairs[i].1)).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+    func block<Content: View>(_ title: String, @ViewBuilder _ body: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased(with: Lang.locale)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            body()
+        }
+    }
+}
+
+struct ChatItemRow: View {
+    @ObservedObject var model: Model
+    let item: [String: Any]
+    let sourceId: String
+    let close: () -> Void
+    var body: some View {
+        let state = carryStateName(str(item, "state", ""))
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(dayLabel(str(item, "day", ""))).font(.caption).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(inline(str(item, "text", ""))).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Badge(text: state.0, color: state.1)
+                    if !str(item, "kind", "").isEmpty { Badge(text: str(item, "kind", "")) }
+                    if item["meeting"] as? Bool == true { Badge(text: T("meeting", "toplantı"), color: .teal) }
+                    Button(T("Recap", "Özet")) { close(); model.openNote(str(item, "recap", ""), source: sourceId.isEmpty ? nil : sourceId) }
+                        .buttonStyle(.link).font(.caption).help(T("Open the recap it came from", "Geldiği özeti aç"))
+                }
+            }
+        }
     }
 }
 
@@ -5529,7 +6145,7 @@ struct ContentView: View {
     @StateObject private var model = Model()
     private let ticks = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     @Environment(\.openWindow) private var openWindow
-    let pages = [("Overview", "house"), ("Review", "checkmark.circle"), ("Meetings", "waveform"), ("Vault", "books.vertical"), ("Graph", "circle.hexagongrid"), ("Search", "magnifyingglass")]
+    let pages = [("Overview", "house"), ("Projects", "square.stack.3d.up"), ("Review", "checkmark.circle"), ("Meetings", "waveform"), ("Vault", "books.vertical"), ("Graph", "circle.hexagongrid"), ("Search", "magnifyingglass")]
     var body: some View {
         Group { if model.onboarding { Onboarding(model: model) } else {
         NavigationSplitView {
@@ -5560,6 +6176,7 @@ struct ContentView: View {
                 Group {
                     switch model.page {
                     case "Vault": VaultView(model: model)
+                    case "Projects": ProjectsView(model: model)
                     case "Graph": GraphView(model: model)
                     case "Search": Search(model: model).disabled(model.busy)
                     case "Review": ReviewView(model: model).onAppear { model.leaveReadOnlyVault() }
