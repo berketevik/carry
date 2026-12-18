@@ -112,7 +112,10 @@ class WorkTest(WorkspaceCase):
 
     def test_accepted_decisions_show_apart_and_never_as_work(self):
         self.digest('2026-10-19', [('decision', 'Kabul edilen karar', 'accepted'), ('decision', 'Bekleyen karar', None)])
-        self.assertEqual([d['text'] for d in self.build(cards=[])['decisions']], ['Kabul edilen karar'])
+        # Decisions show for two weeks: a fixed day keeps the test from expiring with the calendar.
+        with patch.object(work.trello, 'view', return_value=dict(connected=True, cards=[])):
+            result = work.build(self.workspace, today=datetime.date(2026, 10, 20))
+        self.assertEqual([d['text'] for d in result['decisions']], ['Kabul edilen karar'])
 
     def test_done_is_kept_in_the_state_and_the_next_chat_is_not_told_either(self):
         rel = self.digest('2026-10-19', [('open item', 'Kabul edilen iş', 'accepted')])

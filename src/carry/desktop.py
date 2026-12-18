@@ -219,6 +219,9 @@ class Bridge:
         if action == 'work':
             from . import work
             return work.build(ws)
+        if action == 'efforts':
+            from . import efforts
+            return efforts.build(ws)
         if action == 'work_done':
             from . import work
             work.mark_done(ws, request.get('done'))
