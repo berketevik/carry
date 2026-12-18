@@ -127,6 +127,32 @@ tags: [effort, work, musteri-a]
         result = self.build()
         self.assertEqual([r['day'] for r in result['timeline']], ['2026-12-16', '2026-12-15', '2026-12-14', '2026-12-12', '2026-12-10'])
 
+    def test_only_a_date_and_a_duration_header_make_a_time_log(self):
+        tables = """
+| Date | Time | Event |
+|---|---|---|
+| 2026-12-10 | 14:30 | Call |
+
+| Tarih | Saat | Konu |
+|---|---|---|
+| 2026-12-11 | 09:15 | Toplantı |
+
+| Güncelleme | Süre | Not |
+|---|---|---|
+| 2026-12-12 | 3 sa | Bir |
+
+| Date | Done before | Note |
+|---|---|---|
+| 2026-12-13 | 2 h | İki |
+
+| Tarih | Harcanan süre | Yapılan |
+|---|---|---|
+| 2026-12-14 | 1 sa | Üç |
+"""
+        self.write('notes/Tablolar.md', note('type: effort\ncreated: 2026-12-01', tables))
+        e = self.by_title()['Tablolar']
+        self.assertEqual([(r['day'], r['hours']) for r in e['rows']], [('2026-12-14', 1.0)])
+
     def test_durations(self):
         for cell, expected in [('~2:00', 2), ('~1,5 sa', 1.5), ('0.25 h', .25), ('30 dk', .5), ('3 saat', 3), ('1 sa 30 dk', 1.5),
                                ('45 min', .75), ('2 hours', 2), ('**~23 sa**', 23), ('~4 saat (13:40-17:30; ~1,5 saat aktif)', 4),

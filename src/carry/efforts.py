@@ -41,8 +41,10 @@ CHECK = re.compile(r'^\s*[-*+] \[([ xX])\] (.+)$')
 SEPARATOR = re.compile(r'^:?-{2,}:?$')
 UNIT = re.compile(r'(\d+(?:[.,]\d+)?)\s*(hours?|hrs?|h|saat|sa|minutes?|mins?|dakika|dk)(?![^\W\d_])')
 MINUTES = ('minute', 'minutes', 'min', 'mins', 'dakika', 'dk')
-DATE_HEADS = ('date', 'day', 'tarih', 'gun')
-DURATION_HEADS = ('duration', 'time', 'hours', 'effort', 'sure', 'saat', 'efor')
+# Whole header words. "time", "saat" and "zaman" are left out: they also name a clock-time column
+# ("Time", "Saat" with 14:30), which must not be read as hours.
+DATE_HEADS = {'date', 'day', 'tarih', 'gun'}
+DURATION_HEADS = {'duration', 'hours', 'spent', 'effort', 'sure', 'efor'}
 TOTAL_ROWS = ('total', 'toplam')
 LINK = re.compile(r'\[\[([^\]|#]+)')
 _notes = {}    # path: ((mtime_ns, size), parsed note or None when it is not an effort)
@@ -77,11 +79,17 @@ def _cells(line):
     return [c.strip().replace('\\|', '|') for c in line.strip().strip('|').split('|')]
 
 
+def _words(cell):
+    return set(re.findall(r'\w+', fold(cell)))
+
+
 def _duration_column(header):
-    """The duration column of a time log's header, or None when the table is not a time log."""
-    if not header or not any(fold(header[0]).startswith(h) for h in DATE_HEADS):
+    """The duration column of a time log's header, or None when the table is not a time log: the
+    first column is a date ("Date", "Tarih") and a later one a duration ("Time spent", "Süre"),
+    matched by whole words so "Güncelleme" is no day and "before" no effort."""
+    if not header or not _words(header[0]) & DATE_HEADS:
         return None
-    return next((i for i, c in enumerate(header) if i and any(h in fold(c) for h in DURATION_HEADS)), None)
+    return next((i for i, c in enumerate(header) if i and _words(c) & DURATION_HEADS), None)
 
 
 def read_body(body):
