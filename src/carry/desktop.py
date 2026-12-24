@@ -170,6 +170,7 @@ class Bridge:
         self.vault_plans = {}
         self.login = None
         self.trello_login = None
+        self.jobs = {}  # run id: the runner this bridge started, to tell a finished one from a live one
 
     def dispatch(self, request):
         if not isinstance(request, dict) or not isinstance(request.get('action'), str):
@@ -226,6 +227,23 @@ class Bridge:
             from . import work
             work.mark_done(ws, request.get('done'))
             return work.build(ws)
+        if action in ('suggestions', 'job_start', 'job_status', 'job_cancel', 'job_result', 'suggestion_snooze', 'suggestion_hide'):
+            # Start records the run and returns its id at once; the assistant runs in a process
+            # of its own (`agent_runner`), so this bridge never waits for it.
+            from . import jobs, suggestions
+            if action == 'job_start':
+                return suggestions.start(ws, request.get('suggestion'), request.get('version'), self.jobs)
+            if action == 'job_status':
+                return jobs.status(ws.state_dir, request.get('run'), self.jobs)
+            if action == 'job_cancel':
+                return jobs.cancel(ws.state_dir, request.get('run'), self.jobs)
+            if action == 'job_result':
+                return jobs.result(ws.state_dir, request.get('run'))
+            if action == 'suggestion_snooze':
+                suggestions.snooze(ws, request.get('suggestion'))
+            if action == 'suggestion_hide':
+                jobs.hide(ws.state_dir, request.get('suggestion'), request.get('version'))
+            return suggestions.build(ws, procs=self.jobs)
         if action == 'trello_login':
             from . import profile
             # A new click replaces the waiting one, which frees the port first.

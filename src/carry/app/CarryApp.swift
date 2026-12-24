@@ -340,7 +340,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func cancelTrello() { run("trello_login_cancel", clearError: false, quiet: true) { self.trelloLogin = $0 } }
     /// İşleriniz: the signed-in person's work from Trello, the team notes and accepted chat items.
     @Published var work: [String: Any] = [:]
-    func loadWork() { run("work", clearError: false, quiet: true) { value in if !same(value, self.work) { self.work = value } } }
+    func loadWork() {
+        run("work", clearError: false, quiet: true) { value in if !same(value, self.work) { self.work = value } }
+        loadSuggestions()  // made from the same cards and accepted items, so they change together
+    }
+    /// Suggestions: work Carry can prepare, each started with one click and run by the owner's
+    /// assistant apart from the app (`suggestions`, `job_*`). `jobResult` is the draft that is open.
+    @Published var suggestions: [String: Any] = [:]
+    @Published var jobResult: [String: Any] = [:]
+    @Published var jobErrors: [String: String] = [:]   // suggestion id: why Start was refused
+    @Published var jobStarting = ""
+    var suggestionItems: [[String: Any]] { suggestions["items"] as? [[String: Any]] ?? [] }
+    /// The run that is queued or running now; there is at most one.
+    var activeJob: String? {
+        suggestionItems.compactMap { $0["run"] as? [String: Any] }.first { ["queued", "running"].contains(str($0, "status", "")) }.map { str($0, "id", "") }
+    }
+    func loadSuggestions() { run("suggestions", clearError: false, quiet: true) { value in if !same(value, self.suggestions) { self.suggestions = value } } }
+    func startJob(_ s: [String: Any]) {
+        let id = str(s, "id", "")
+        guard jobStarting.isEmpty else { return }
+        jobStarting = id
+        request("job_start", ["suggestion": id, "version": str(s, "version", "")], clearError: false, quiet: true, orElse: { e in
+            self.jobStarting = ""
+            self.jobErrors[id] = (e as? UIError)?.message ?? e.localizedDescription
+            self.loadSuggestions()
+        }) { _ in
+            self.jobStarting = ""
+            self.jobErrors[id] = nil
+            self.loadSuggestions()
+        }
+    }
+    func stopJob(_ run: String) { self.run("job_cancel", ["run": run], clearError: false, quiet: true) { _ in self.loadSuggestions() } }
+    func openJobResult(_ run: String) { self.run("job_result", ["run": run], clearError: false, quiet: true) { self.jobResult = $0 } }
+    func snoozeSuggestion(_ s: [String: Any]) {
+        run("suggestion_snooze", ["suggestion": str(s, "id", "")], clearError: false, quiet: true) { self.suggestions = $0 }
+    }
+    func hideSuggestion(_ s: [String: Any]) {
+        run("suggestion_hide", ["suggestion": str(s, "id", ""), "version": str(s, "version", "")], clearError: false, quiet: true) { self.suggestions = $0 }
+    }
     /// Projects: the owner's effort notes as the core reads them; asked again every minute while the page is open.
     @Published var efforts: [String: Any] = [:]
     private var effortsAsked = Date.distantPast
@@ -354,6 +391,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard !workspace.isEmpty, !busy else { return }
         if Date().timeIntervalSince(trelloAsked) > 60 { loadTrello(); loadWork() }
         if page == "Projects" && Date().timeIntervalSince(effortsAsked) > 60 { loadEfforts() }
+        if let job = activeJob {
+            // Only what the run reported: when it ends, the card is read again.
+            run("job_status", ["run": job], clearError: false, quiet: true) { value in
+                if !["queued", "running"].contains(str(value, "status", "")) { self.loadSuggestions() }
+            }
+        }
         if trelloWaiting {
             run("trello_login_status", clearError: false, quiet: true) { value in
                 if !same(value, self.trelloLogin) { self.trelloLogin = value }
@@ -1975,6 +2018,7 @@ struct Overview: View {
                         Pill(title: T("New note", "Yeni not"), icon: "square.and.pencil") { model.showNewNote = true }
                     }
                     StatusSummary(model: model)
+                    SuggestionList(model: model)
                     WorkList(model: model)
                 }
             }.padding(30).frame(maxWidth: .infinity, alignment: .leading)
@@ -2014,6 +2058,191 @@ func savedNotice(_ logged: String, unsure: Bool = false) -> String {
     guard !path.isEmpty else { return }
     let sid = str(target, "source_id", "")
     model.openNote(path, source: sid.isEmpty ? nil : sid)
+}
+
+/// What a suggestion's source is called on its badge.
+func suggestionSourceLabel(_ b: [String: Any]) -> String {
+    switch str(b, "kind", "") {
+    case "trello": return ["Trello", str(b, "board", ""), str(b, "list", "")].filter { !$0.isEmpty }.joined(separator: " · ")
+    case "meeting": return T("Meeting · ", "Toplantı · ") + dayLabel(str(b, "day", ""))
+    default: return T("Chat · ", "Sohbet · ") + dayLabel(str(b, "day", ""))
+    }
+}
+func jobStateName(_ key: String) -> (String, Color) {
+    switch key {
+    case "queued": return (T("Queued", "Sırada"), .secondary)
+    case "running": return (T("Running", "Çalışıyor"), .blue)
+    case "ready": return (T("Result ready", "Sonuç hazır"), .green)
+    case "failed": return (T("Failed", "Başarısız"), .red)
+    case "stopped": return (T("Stopped", "Durduruldu"), .secondary)
+    case "interrupted": return (T("Interrupted", "Kesildi"), .orange)
+    default: return (key, .secondary)
+    }
+}
+/// Why a run ended without a result, or why Start was refused, in plain words.
+func jobErrorText(_ code: String) -> String {
+    if code.hasPrefix("assistant_error") {
+        return T("The assistant reported an error. Check that Claude Code is signed in, then start again.",
+                 "Asistan hata bildirdi. Claude Code'da oturumunuzun açık olduğunu kontrol edip yeniden başlatın.")
+    }
+    switch code {
+    case "assistant_timeout": return T("The assistant did not answer in time. Nothing was produced.", "Asistan süresinde yanıt vermedi. Bir sonuç üretilmedi.")
+    case "assistant_not_found", "assistant_failed": return T("The assistant could not be started on this Mac.", "Asistan bu Mac'te başlatılamadı.")
+    case "reply_unparseable", "reply_without_draft", "reply_without_sources", "reply_cites_unknown_source":
+        return T("The assistant's answer could not be checked against the sources, so it is not shown.", "Asistanın yanıtı kaynaklarla doğrulanamadı; bu yüzden gösterilmiyor.")
+    case "process_gone": return T("The run was cut off before it finished. It is not started again by itself.", "Çalışma bitmeden kesildi. Kendiliğinden yeniden başlatılmaz.")
+    case "suggestion_changed": return T("The sources changed, so the card was updated. Check it and start again.", "Kaynaklar değişti; kart güncellendi. Yeniden bakıp başlatın.")
+    case "suggestion_gone": return T("This is no longer waiting: the card or its items changed.", "Bu iş artık beklemiyor: kart ya da maddeleri değişti.")
+    case "suggestion_source_unreachable": return T("Trello could not be reached to check the card, so nothing was started.", "Kartı kontrol etmek için Trello'ya ulaşılamadı; bu yüzden bir şey başlatılmadı.")
+    case "job_no_assistant": return T("No assistant is connected: connect Claude Code under Settings › Assistants.", "Bağlı asistan yok: Ayarlar › Asistanlar bölümünden Claude Code'u bağlayın.")
+    case "job_another_running": return T("Another job is running. Start this one when it ends.", "Başka bir iş çalışıyor. O bitince bunu başlatabilirsiniz.")
+    default: return T("The run could not be completed.", "Çalışma tamamlanamadı.")
+    }
+}
+
+/// "I can prepare these for you today": at most three suggestions made from the owner's own work,
+/// each with why now, its sources and one Start. Start prepares a draft and nothing else.
+struct SuggestionList: View {
+    @ObservedObject var model: Model
+    var body: some View {
+        if !model.suggestionItems.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(T("I can prepare these for you today", "Bugün sizin için hazırlayabilirim")).font(.title3.bold())
+                ForEach(model.suggestionItems.indices, id: \.self) { i in SuggestionCard(model: model, s: model.suggestionItems[i]) }
+            }
+            .sheet(isPresented: Binding(get: { !model.jobResult.isEmpty }, set: { if !$0 { model.jobResult = [:] } })) { JobResultSheet(model: model) }
+        }
+    }
+}
+
+struct SuggestionCard: View {
+    @ObservedObject var model: Model
+    let s: [String: Any]
+    var id: String { str(s, "id", "") }
+    var run: [String: Any] { s["run"] as? [String: Any] ?? [:] }
+    var status: String { str(run, "status", "") }
+    var active: Bool { ["queued", "running"].contains(status) }
+    var outdated: Bool { s["outdated"] as? Bool == true }
+    var sources: [[String: Any]] { s["sources"] as? [[String: Any]] ?? [] }
+    var assistant: [String: Any] { model.suggestions["assistant"] as? [String: Any] ?? [:] }
+    var assistantReady: Bool { assistant["available"] as? Bool == true }
+    var title: String {
+        switch Int(num(s, "due_in")) {
+        case 0: return T("Prepare a status summary for today's delivery", "Bugünkü teslim için durum özeti hazırla")
+        case 1: return T("Prepare a status summary for tomorrow's delivery", "Yarınki teslim için durum özeti hazırla")
+        default: let n = Int(num(s, "due_in")); return T("Prepare a status summary for the delivery in \(n) days", "\(n) gün sonraki teslim için durum özeti hazırla")
+        }
+    }
+    var why: String {
+        let open = Int(num(s, "open")), done = Int(num(s, "done")), days = Int(num(s, "due_in"))
+        let due = days == 0 ? T("The card is due today.", "Kartın teslimi bugün.") : days == 1 ? T("The card is due tomorrow.", "Kartın teslimi yarın.")
+            : T("The card is due in \(days) days.", "Kartın teslimi \(days) gün sonra.")
+        let meetingsOnly = !sources.dropFirst().contains { str($0, "kind", "") != "meeting" }
+        var items: String
+        if open == 0 { items = T("No open item points at it; \(done) marked done.", "Karta bağlı açık madde yok; \(done) madde bitti olarak işaretli.") }
+        else if meetingsOnly { items = open == 1 ? T("One item from the meeting is still open.", "Toplantıdan bir açık madde var.") : T("\(open) items from the meeting are still open.", "Toplantıdan \(open) açık madde var.") }
+        else { items = open == 1 ? T("One item that points at it is still open.", "Karta bağlı bir açık madde var.") : T("\(open) items that point at it are still open.", "Karta bağlı \(open) açık madde var.") }
+        if open > 0 && done > 0 { items += T(" \(done) marked done.", " \(done) madde bitti olarak işaretli.") }
+        return due + " " + items + " " + T("I can compare what is finished and what is missing with their sources and prepare a draft you can add to the card.",
+                                           "Tamamlananları ve eksikleri kaynaklarıyla karşılaştırıp karta ekleyebileceğiniz bir taslak hazırlayabilirim.")
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+                Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if !status.isEmpty {
+                    let state = jobStateName(status)
+                    HStack(spacing: 5) {
+                        if active { ProgressView().controlSize(.small) }
+                        Text(state.0).font(.caption.weight(.medium)).foregroundStyle(state.1)
+                    }
+                }
+            }
+            Text(str(s, "title", "")).font(.callout.weight(.medium))
+            Text(why).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            FlowLayout(spacing: 6) {
+                ForEach(sources.indices, id: \.self) { i in
+                    Button { openWork(model, sources[i]) } label: {
+                        Text(suggestionSourceLabel(sources[i])).font(.caption).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 2).background(Color.secondary.opacity(0.12)).clipShape(Capsule())
+                    }.buttonStyle(.plain).help(T("Open", "Aç"))
+                }
+                Text(T("\(sources.count) sources", "\(sources.count) kaynak")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
+            }
+            if s["gone"] as? Bool == true {
+                Text(T("The card is no longer on your list; this is what was started for it.", "Kart artık listenizde değil; bu, onun için başlatılan iş.")).font(.caption).foregroundStyle(.secondary)
+            }
+            if let refused = model.jobErrors[id] {
+                Text(jobErrorText(refused)).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if ["failed", "interrupted"].contains(status) {
+                Text(jobErrorText(str(run, "error", ""))).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if outdated {
+                Text(T("The sources changed after this draft was made. Start again for a draft of what they say now.",
+                       "Bu taslak hazırlandıktan sonra kaynaklar değişti. Güncel hali için yeniden başlatın.")).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if !assistantReady && !active && status != "ready" {
+                Text(jobErrorText("job_no_assistant")).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 10) {
+                if active {
+                    Button(T("Stop", "Durdur")) { model.stopJob(str(run, "id", "")) }
+                } else if status == "ready" {
+                    if outdated {
+                        Button(T("Start again", "Yeniden başlat")) { model.startJob(s) }
+                            .buttonStyle(.borderedProminent).disabled(!assistantReady || model.activeJob != nil || !model.jobStarting.isEmpty)
+                        Button(T("Open the old draft", "Eski taslağı aç")) { model.openJobResult(str(run, "id", "")) }
+                    } else {
+                        Button(T("Open the draft", "Taslağı aç")) { model.openJobResult(str(run, "id", "")) }.buttonStyle(.borderedProminent)
+                    }
+                    Button(T("Remove", "Kaldır")) { model.hideSuggestion(s) }
+                        .help(T("Takes the card away; the work itself stays on your list.", "Kartı kaldırır; işin kendisi listenizde kalır."))
+                } else if s["gone"] as? Bool != true {
+                    Button(status.isEmpty ? T("Start", "Başlat") : T("Start again", "Yeniden başlat")) { model.startJob(s) }
+                        .buttonStyle(.borderedProminent).disabled(!assistantReady || model.activeJob != nil || !model.jobStarting.isEmpty)
+                    Button(T("Later", "Ertele")) { model.snoozeSuggestion(s) }.help(T("Shows again tomorrow.", "Yarın yeniden gösterir."))
+                    Button(T("Don't suggest", "Önerme")) { model.hideSuggestion(s) }
+                        .help(T("Stays away until its sources say something new.", "Kaynaklarında yeni bir şey olana kadar önerilmez."))
+                }
+                Spacer()
+                Text(T("Prepares a draft only: nothing is sent, the card is not changed, the work is not closed.",
+                       "Yalnızca taslak hazırlar: bir şey gönderilmez, kart değişmez, iş kapanmaz.")).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            }.controlSize(.small)
+        }.padding(14).background(Color.accentColor.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// The draft a run produced, with the sources it cited. It stays on this Mac until the owner copies it.
+struct JobResultSheet: View {
+    @ObservedObject var model: Model
+    @State private var copied = false
+    var sources: [[String: Any]] { model.jobResult["sources"] as? [[String: Any]] ?? [] }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(T("Status summary draft", "Durum özeti taslağı")).font(.title3.bold())
+            Text(str(model.jobResult, "title", "")).foregroundStyle(.secondary)
+            ScrollView {
+                Text(str(model.jobResult, "draft", "")).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            }.background(Color.secondary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 8))
+            FlowLayout(spacing: 6) {
+                ForEach(sources.indices, id: \.self) { i in
+                    Button { openWork(model, sources[i]); if sources[i]["url"] == nil { model.jobResult = [:] } } label: {
+                        Text(str(sources[i], "ref", "") + " · " + suggestionSourceLabel(sources[i])).font(.caption).lineLimit(1)
+                            .padding(.horizontal, 7).padding(.vertical, 2).background(Color.secondary.opacity(0.12)).clipShape(Capsule())
+                    }.buttonStyle(.plain).help(T("Open", "Aç"))
+                }
+            }
+            HStack {
+                Text(T("Nothing was written to Trello. The work stays open until you close it.", "Trello'ya bir şey yazılmadı. İş, siz kapatana kadar açık kalır.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(copied ? T("Copied", "Kopyalandı") : T("Copy", "Kopyala")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(str(model.jobResult, "draft", ""), forType: .string)
+                    copied = true
+                }
+                Button(T("Close", "Kapat")) { model.jobResult = [:] }.keyboardShortcut(.cancelAction)
+            }
+        }.padding(20).frame(width: 560, height: 460)
+    }
 }
 
 /// İşleriniz: one row per piece of work, its sources as badges; dated work first.
@@ -2138,7 +2367,7 @@ struct WorkRow: View {
             VStack(alignment: .trailing, spacing: 6) {
                 if let due = trelloDue(str(row, "due", "")) { Text(due.text).font(.caption.weight(.medium)).foregroundStyle(due.late ? .red : .secondary) }
                 if !done.isEmpty {
-                    Button(T("Done", "Bitti")) { model.run("work_done", ["done": done], quiet: true) { model.work = $0 } }
+                    Button(T("Done", "Bitti")) { model.run("work_done", ["done": done], quiet: true) { model.work = $0; model.loadSuggestions() } }
                         .controlSize(.small).help(T("Leaves the list; the chat it came from stays as it is.", "Listeden çıkar; geldiği sohbet olduğu gibi kalır."))
                 }
             }
