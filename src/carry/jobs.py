@@ -6,6 +6,9 @@ touches it, so the history of what ran stays. Four kinds of record:
 - runs: one start of a suggestion, with the passages the assistant was allowed to see.
 - events: what was observed while a run went on, nothing guessed.
 - outputs: the draft a run produced and the sources it cited.
+- options: how the owner asked for a suggestion's draft (its form, its length, a note, sources left out).
+- feedback: why the owner turned a suggestion down, as a reason and a kind, never its text.
+- discoveries: what the owner's assistant proposed for a project's passages, kept under their version.
 
 A run is queued, running, ready, failed, stopped (by the owner) or interrupted (its process was
 gone before it reported an end). Only one run is active at a time; a second start returns the
@@ -40,6 +43,13 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, detail TEXT);
 CREATE TABLE IF NOT EXISTS outputs (
     run_id TEXT PRIMARY KEY, draft TEXT NOT NULL, refs TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS options (
+    suggestion_id TEXT PRIMARY KEY, options TEXT NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, suggestion_id TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS discoveries (
+    project TEXT NOT NULL, evidence TEXT NOT NULL, model TEXT NOT NULL, schema INTEGER NOT NULL, day TEXT NOT NULL,
+    proposals TEXT, error TEXT, at REAL NOT NULL, PRIMARY KEY (project, evidence, model, schema));
 """
 
 
@@ -186,7 +196,7 @@ def result(state_dir, run_id):
         raise CarryError('job_no_result')
     request = json.loads(row['request'])
     cited = set(json.loads(out['refs']))
-    return dict(_run(row), draft=out['draft'], title=request.get('title', ''),
+    return dict(_run(row), draft=out['draft'], title=request.get('title', ''), kind=request.get('kind') or 'status_summary',
                 sources=[s for s in request.get('sources', []) if s.get('ref') in cited])
 
 
@@ -260,6 +270,64 @@ def _decide(state_dir, suggestion_id, **fields):
         db.execute(f'UPDATE runs SET closed_at = ? WHERE suggestion_id = ? AND closed_at IS NULL AND status NOT IN {ACTIVE}',
                    (time.time(), suggestion_id))
         db.execute('COMMIT')
+
+
+EVERY_VERSION = '*'   # hidden whatever its sources say later: the work is not the owner's
+REASONS = ('plain', 'done', 'not_mine', 'less')
+
+
+def options(state_dir):
+    """{suggestion id: how the owner asked for its draft}."""
+    with closing(_connect(state_dir)) as db:
+        rows = db.execute('SELECT * FROM options').fetchall()
+    return {row['suggestion_id']: json.loads(row['options']) for row in rows}
+
+
+def set_options(state_dir, suggestion_id, chosen):
+    with closing(_connect(state_dir)) as db:
+        db.execute('INSERT OR REPLACE INTO options (suggestion_id, options, updated_at) VALUES (?, ?, ?)',
+                   (suggestion_id, json.dumps(chosen, ensure_ascii=False), time.time()))
+
+
+def feedback(state_dir, suggestion_id, kind, reason, version):
+    """Turn a suggestion down with a reason. Only the reason and the kind are kept, no text. It
+    hides this suggestion alone: "not mine" for good, the others until its sources change."""
+    if reason not in REASONS or not isinstance(kind, str):
+        raise CarryError('invalid_suggestion')
+    hide(state_dir, suggestion_id, EVERY_VERSION if reason == 'not_mine' else version)
+    with closing(_connect(state_dir)) as db:
+        db.execute('INSERT INTO feedback (suggestion_id, kind, reason, at) VALUES (?, ?, ?, ?)', (suggestion_id, kind, reason, time.time()))
+
+
+def less(state_dir):
+    """{kind: how many times the owner asked for less of it}."""
+    with closing(_connect(state_dir)) as db:
+        rows = db.execute("SELECT kind, COUNT(*) AS n FROM feedback WHERE reason = 'less' GROUP BY kind").fetchall()
+    return {row['kind']: row['n'] for row in rows}
+
+
+def reset_preferences(state_dir):
+    """Forget what the owner turned down, snoozed or asked less of; runs and drafts stay."""
+    with closing(_connect(state_dir)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('DELETE FROM feedback')
+        db.execute('UPDATE suggestions SET hidden_version = NULL, snoozed_until = NULL, updated_at = ?', (time.time(),))
+        db.execute('COMMIT')
+
+
+def discoveries(state_dir, model, schema):
+    """{(project, version of its passages): what the assistant proposed, or why it failed}."""
+    with closing(_connect(state_dir)) as db:
+        rows = db.execute('SELECT * FROM discoveries WHERE model = ? AND schema = ?', (model, schema)).fetchall()
+    return {(row['project'], row['evidence']): dict(day=row['day'], error=row['error'],
+                                                    proposals=json.loads(row['proposals']) if row['proposals'] else [])
+            for row in rows}
+
+
+def keep_discovery(state_dir, project, evidence, model, schema, day, proposals, error):
+    with closing(_connect(state_dir)) as db:
+        db.execute('INSERT OR REPLACE INTO discoveries (project, evidence, model, schema, day, proposals, error, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                   (project, evidence, model, schema, day, json.dumps(proposals, ensure_ascii=False) if proposals is not None else None, error, time.time()))
 
 
 def hide(state_dir, suggestion_id, version):

@@ -172,9 +172,11 @@ class SuggestionTest(SuggestionCase):
         self.assertTrue(self.call('suggestions')['assistant']['available'])
 
     def test_nothing_is_suggested_without_a_near_due_date_or_a_linked_accepted_item(self):
-        for days in (-1, 3):
-            self.board = dict(connected=True, error=None, cards=cards(days))
-            self.assertEqual(self.shown(), [], days)
+        self.board = dict(connected=True, error=None, cards=cards(3))
+        self.assertEqual(self.shown(), [])
+        # A card already overdue gets no summary; its open item makes it a risk to look at instead.
+        self.board = dict(connected=True, error=None, cards=cards(-1))
+        self.assertEqual([(s['kind'], s['due_in']) for s in self.shown()], [('risk_review', -1)])
         self.board = dict(connected=True, error=None, cards=cards())
         self.meeting([('open item', 'Kart #213 için bekleyen madde', None), ('decision', 'Kart #213 kararı', 'accepted'),
                       ('open item', 'Karta bağlanmayan iş', 'accepted')])
@@ -234,6 +236,51 @@ class SuggestionTest(SuggestionCase):
         tomorrow = datetime.date.today() + datetime.timedelta(days=1)
         self.board = dict(connected=True, error=None, cards=cards(2))  # still due within two days tomorrow
         self.assertEqual(len(suggestions.build(self.workspace, today=tomorrow)['items']), 1)
+
+
+class KeptTest(SuggestionCase):
+    def test_a_status_summary_keeps_the_id_and_version_it_had_before_other_kinds_existed(self):
+        # Taken from the first version: what the owner hid or drafted then must still match.
+        self.board = dict(connected=True, error=None, cards=[dict(
+            name='Rapor teslimi', board_id='b1', board='Müşteri A', list='Doing', due='2026-10-21T09:00:00.000Z',
+            url='https://trello.com/c/AbC123', touched='x', number=213)])
+        s = suggestions.candidates(self.workspace, today=datetime.date(2026, 10, 20))[0]
+        self.assertEqual((s['kind'], s['id'], s['version']), ('status_summary', 'b2750aab69864d42', 'b51ede45ca1d9d0c'))
+
+    def test_a_run_kept_before_kinds_existed_runs_as_a_status_summary_and_an_unknown_kind_is_refused(self):
+        s = suggestions.candidates(self.workspace)[0]
+        old = dict(title=s['title'], language='Turkish', timeout=30, suggestion={}, sources=s['sources'],
+                   prompt=suggestions._prompt(s, datetime.date.today(), suggestions._options(s, None)))
+        run, _ = jobs.start(self.state, s, 'claude:sonnet', old)
+        self.bridge.jobs[run['id']] = suggestions.spawn(self.workspace, run['id'])
+        self.assertEqual(self.wait(run['id'])['status'], 'ready')
+        self.assertIn('status summary', self.seen_text('argv'))
+        self.assertNotIn('deliverable', json.loads(self.seen_text('stdin')))
+        (self.seen / 'calls').unlink()
+        run, _ = jobs.start(self.state, s, 'claude:sonnet', dict(old, kind='send_mail'))
+        self.bridge.jobs[run['id']] = suggestions.spawn(self.workspace, run['id'])
+        state = self.wait(run['id'])
+        self.assertEqual((state['status'], state['error']), ('failed', 'job_kind_unknown'))
+        self.assertFalse((self.seen / 'calls').exists())
+
+
+    def test_a_status_summary_shaped_in_edit_is_asked_for_that_way(self):
+        s = self.shown()[0]
+        self.call('suggestion_edit', suggestion=s['id'], options=dict(format='bullets', length='medium', note='Müşteri diliyle', exclude=[]))
+        self.wait(self.start(s)['id'])
+        argv, body = self.seen_text('argv'), json.loads(self.seen_text('stdin'))
+        self.assertIn('Follow "deliverable"', argv)
+        self.assertNotIn('Müşteri diliyle', argv)
+        self.assertEqual((body['deliverable'], body['owner_note']), (dict(format='bullets', length='medium'), 'Müşteri diliyle'))
+
+    def test_a_due_time_is_read_in_this_macs_day(self):
+        local = lambda days, hour, minute: datetime.datetime.combine(
+            datetime.date.today() + datetime.timedelta(days=days), datetime.time(hour, minute)).astimezone().astimezone(
+            datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        today = datetime.date.today()
+        # Half past midnight tomorrow is tomorrow here, whatever day it still is in UTC.
+        self.assertEqual([suggestions._due_in(local(1, 0, 30), today), suggestions._due_in(local(0, 23, 30), today),
+                          suggestions._due_in(local(-1, 23, 59), today)], [1, 0, -1])
 
 
 class JobTest(SuggestionCase):

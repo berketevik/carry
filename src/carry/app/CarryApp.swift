@@ -253,7 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     @Published var githubAccount = ""
     @Published var job: [String: Any] = [:]
     // Navigation, settings and the vault browser.
-    @Published var page = ProcessInfo.processInfo.environment["CARRY_START_PAGE"] ?? "Overview"
+    @Published var page = ProcessInfo.processInfo.environment["CARRY_START_PAGE"] ?? "Tasks"
     @Published var language = Lang.code {
         didSet { Lang.code = language; UserDefaults.standard.set(language, forKey: "language"); parseFiles() }
     }
@@ -345,9 +345,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         loadSuggestions()  // made from the same cards and accepted items, so they change together
     }
     /// Suggestions: work Carry can prepare, each started with one click and run by the owner's
-    /// assistant apart from the app (`suggestions`, `job_*`). `jobResult` is the draft that is open.
+    /// assistant apart from the app (`suggestions`, `job_*`). A started one is a task (`thread_*`).
     @Published var suggestions: [String: Any] = [:]
-    @Published var jobResult: [String: Any] = [:]
     @Published var jobErrors: [String: String] = [:]   // suggestion id: why Start was refused
     @Published var jobStarting = ""
     var suggestionItems: [[String: Any]] { suggestions["items"] as? [[String: Any]] ?? [] }
@@ -364,20 +363,150 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self.jobStarting = ""
             self.jobErrors[id] = (e as? UIError)?.message ?? e.localizedDescription
             self.loadSuggestions()
-        }) { _ in
+        }) { value in
             self.jobStarting = ""
             self.jobErrors[id] = nil
             self.loadSuggestions()
+            self.openThread(str(value, "thread", ""))   // straight to the task and its draft
         }
     }
     func stopJob(_ run: String) { self.run("job_cancel", ["run": run], clearError: false, quiet: true) { _ in self.loadSuggestions() } }
-    func openJobResult(_ run: String) { self.run("job_result", ["run": run], clearError: false, quiet: true) { self.jobResult = $0 } }
+    /// Tasks: every suggestion the owner started, with its drafts and its talk with the assistant.
+    /// What the owner typed and which draft they look at are kept for each task, so moving to
+    /// another task and back loses neither.
+    @Published var threads: [String: Any] = [:]
+    @Published var threadFilter = "all"
+    @Published var threadQuery = ""
+    @Published var selectedIdea = ""
+    @Published var selectedThread = ""
+    var pendingIdeas: [[String: Any]] {
+        suggestionItems.filter { str($0, "thread", "").isEmpty && ($0["run"] as? [String: Any] ?? [:]).isEmpty }
+    }
+    func previewIdea(_ id: String) {
+        selectedThread = ""; thread = [:]; comparison = [:]; showSources = false
+        selectedIdea = id
+    }
+    @Published var thread: [String: Any] = [:]
+    @Published var drafts: [String: String] = [:]
+    @Published var pickedVersion: [String: Int] = [:]
+    @Published var sendErrors: [String: String] = [:]
+    @Published var sending = ""
+    @Published var comparison: [String: Any] = [:]
+    @Published var showSources = false
+    @Published var talkLimit = 50
+    private var threadsAsked = Date.distantPast
+    private var startApplied = false
+    private var pendingSends: [String: (text: String, id: String)] = [:]
+    var threadRows: [[String: Any]] { threads["threads"] as? [[String: Any]] ?? [] }
+    var waitingThreads: Int { Int(num(threads, "waiting")) }
+    func loadThreads() {
+        threadsAsked = Date()
+        let filter = threadFilter, query = threadQuery
+        run("thread_list", ["show": filter, "query": query, "limit": 200], clearError: false, quiet: true) { value in
+            guard filter == self.threadFilter, query == self.threadQuery else { return }   // an answer to an older question
+            if !same(value, self.threads) { self.threads = value }
+        }
+    }
+    /// Open a task's page. Another task finishing never moves the owner here: only they do.
+    func openThread(_ id: String) {
+        guard !id.isEmpty else { return }
+        selectedIdea = ""
+        if id != selectedThread { showSources = false; thread = [:]; comparison = [:]; talkLimit = 50 }
+        selectedThread = id; page = "Tasks"
+        loadThread(); loadThreads()
+    }
+    func loadThread(markRead: Bool = true) {
+        let id = selectedThread
+        guard !id.isEmpty else { return }
+        run("thread_get", ["thread": id, "limit": talkLimit, "mark_read": markRead], clearError: false, quiet: true) { value in self.showThread(value, id) }
+    }
+    /// Every answer says which task it is for; one that arrives after the owner moved on is dropped.
+    private func showThread(_ value: [String: Any], _ id: String) {
+        guard id == selectedThread, str(value, "id", "") == id else { return }
+        if !same(value, thread) { thread = value }
+    }
+    var threadActive: Bool { ["queued", "running"].contains(str(thread, "state", "")) }
+    /// The draft the owner looks at in this task: the one they picked, else the current one.
+    func shownVersion(_ t: [String: Any]) -> Int { pickedVersion[str(t, "id", "")] ?? Int(num(t, "active_version")) }
+    func sendMessage() {
+        let id = selectedThread, text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !text.isEmpty, sending.isEmpty else { return }
+        sending = id
+        // One id for one message: sent again after a lost answer, it is the same message and runs once.
+        let pending = pendingSends[id].flatMap { $0.text == text ? $0.id : nil } ?? UUID().uuidString
+        pendingSends[id] = (text, pending)
+        var fields: [String: Any] = ["thread": id, "text": text, "client_id": pending]
+        if !(thread["versions"] as? [[String: Any]] ?? []).isEmpty { fields["version"] = shownVersion(thread) }
+        request("thread_send", fields, clearError: false, quiet: true, orElse: { e in
+            // Not sent: what was typed stays where it is, with the reason under it.
+            self.sending = ""
+            self.sendErrors[id] = (e as? UIError)?.message ?? e.localizedDescription
+        }) { _ in
+            self.sending = ""
+            self.sendErrors[id] = nil
+            self.pendingSends[id] = nil
+            if (self.drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == text { self.drafts[id] = "" }   // cleared only once it is recorded
+            self.pickedVersion[id] = nil
+            self.loadThread(); self.loadThreads(); self.loadSuggestions()
+        }
+    }
+    func stopThread() {
+        let id = selectedThread, run = str(thread["run"] as? [String: Any] ?? [:], "id", "")
+        guard !run.isEmpty else { return }
+        self.run("job_cancel", ["run": run], clearError: false, quiet: true) { _ in if id == self.selectedThread { self.loadThread() }; self.loadThreads(); self.loadSuggestions() }
+    }
+    private func threadAction(_ action: String, _ fields: [String: Any], then: (() -> Void)? = nil) {
+        let id = selectedThread
+        var all = fields; all["thread"] = id
+        request(action, all, clearError: false, quiet: true, orElse: { e in self.sendErrors[id] = (e as? UIError)?.message ?? e.localizedDescription }) { value in
+            self.sendErrors[id] = nil
+            self.showThread(value, id); self.loadThreads(); self.loadSuggestions(); then?()
+        }
+    }
+    func archiveThread(_ archived: Bool) { threadAction("thread_archive", ["archived": archived]) }
+    func recheckSources() { threadAction("thread_recheck", [:]) }
+    func restoreVersion(_ number: Int) { let id = selectedThread; threadAction("version_restore", ["version": number]) { self.pickedVersion[id] = nil; self.comparison = [:] } }
+    func saveVersion(_ text: String, from number: Int, then: @escaping () -> Void) {
+        let id = selectedThread
+        threadAction("version_save", ["version": number, "text": text]) { self.pickedVersion[id] = nil; then() }
+    }
+    func compareVersions(_ older: Int, _ newer: Int) {
+        let id = selectedThread
+        run("version_compare", ["thread": id, "older": older, "newer": newer], clearError: false, quiet: true) { value in if id == self.selectedThread { self.comparison = value } }
+    }
     func snoozeSuggestion(_ s: [String: Any]) {
         run("suggestion_snooze", ["suggestion": str(s, "id", "")], clearError: false, quiet: true) { self.suggestions = $0 }
     }
     func hideSuggestion(_ s: [String: Any]) {
         run("suggestion_hide", ["suggestion": str(s, "id", ""), "version": str(s, "version", "")], clearError: false, quiet: true) { self.suggestions = $0 }
     }
+    /// Turned down with a reason: "done", "not_mine" or "less" (less of this kind). Only the reason is kept.
+    func declineSuggestion(_ s: [String: Any], _ reason: String) {
+        run("suggestion_feedback", ["suggestion": str(s, "id", ""), "version": str(s, "version", ""), "reason": reason], clearError: false, quiet: true) { self.suggestions = $0 }
+    }
+    /// Edit: the suggestion whose draft the owner is shaping, and why saving was refused.
+    @Published var editingSuggestion: [String: Any] = [:]
+    @Published var editError = ""
+    func saveSuggestionOptions(_ s: [String: Any], _ options: [String: Any]) {
+        request("suggestion_edit", ["suggestion": str(s, "id", ""), "options": options], clearError: false, quiet: true, orElse: { e in
+            self.editError = (e as? UIError)?.message ?? e.localizedDescription
+        }) { value in
+            self.suggestions = value; self.editingSuggestion = [:]; self.editError = ""
+        }
+    }
+    /// The owner's assistant reads short passages of changed projects only when this is on.
+    var suggestionSettings: [String: Any] { suggestions["settings"] as? [String: Any] ?? [:] }
+    var modelDiscovery: Bool { suggestionSettings["model_discovery"] as? Bool == true }
+    func setModelDiscovery(_ on: Bool) {
+        run("suggestion_settings", ["model_discovery": on], clearError: false, quiet: true) { self.suggestions = $0; if on { self.discoverSuggestions() } }
+    }
+    func resetSuggestionPreferences() {
+        run("suggestion_preferences_reset", clearError: false, quiet: true) { self.suggestions = $0; self.notice = T("Suggestion preferences were reset.", "Öneri tercihleri sıfırlandı.") }
+    }
+    /// Asked on launch, on a new day and after a Review decision, never on a redraw: the core
+    /// starts a reading only when it is allowed and something changed since the last one.
+    private var suggestionDay = Calendar.current.startOfDay(for: Date())
+    func discoverSuggestions() { run("suggestions_discover", clearError: false, quiet: true) { _ in } }
     /// Projects: the owner's effort notes as the core reads them; asked again every minute while the page is open.
     @Published var efforts: [String: Any] = [:]
     private var effortsAsked = Date.distantPast
@@ -390,13 +519,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func tick() {
         guard !workspace.isEmpty, !busy else { return }
         if Date().timeIntervalSince(trelloAsked) > 60 { loadTrello(); loadWork() }
+        // A new day: due days and snoozes moved, and the assistant may look at what changed, once.
+        let today = Calendar.current.startOfDay(for: Date())
+        if today != suggestionDay { suggestionDay = today; loadSuggestions(); discoverSuggestions() }
         if page == "Projects" && Date().timeIntervalSince(effortsAsked) > 60 { loadEfforts() }
-        if let job = activeJob {
-            // Only what the run reported: when it ends, the card is read again.
+        // Only what a run reported: a light question about that run alone, so Stop is never kept
+        // waiting; when it ends, the card and the task are read again, once.
+        let own = threadActive ? str(thread["run"] as? [String: Any] ?? [:], "id", "") : ""
+        for job in Set([activeJob ?? "", own]) where !job.isEmpty {
             run("job_status", ["run": job], clearError: false, quiet: true) { value in
-                if !["queued", "running"].contains(str(value, "status", "")) { self.loadSuggestions() }
+                if !["queued", "running"].contains(str(value, "status", "")) { self.loadSuggestions(); self.loadThreads(); self.loadThread() }
             }
         }
+        // The task list while it is on screen or something runs; otherwise once a minute, for the count in the sidebar.
+        let running = threadRows.contains { ["queued", "running"].contains(str($0, "state", "")) }
+        if (page == "Tasks" && (running || Date().timeIntervalSince(threadsAsked) > 10)) || Date().timeIntervalSince(threadsAsked) > 60 { loadThreads() }
+
         if trelloWaiting {
             run("trello_login_status", clearError: false, quiet: true) { value in
                 if !same(value, self.trelloLogin) { self.trelloLogin = value }
@@ -519,7 +657,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self.snapshot = $0
             if self.sources.isEmpty { self.onboarding = true }
             self.loadAssistants()
-            self.loadSettings(); self.loadVault(); self.reloadNote(); self.loadTrello(); self.loadProfile(); self.loadWork()
+            self.loadSettings(); self.loadVault(); self.reloadNote(); self.loadTrello(); self.loadProfile(); self.loadWork(); self.discoverSuggestions(); self.loadThreads()
+            if self.page == "Tasks" { self.loadThread() }
+            // For trying a build: open on a page, and on one task, once the workspace is read
+            // (the sidebar takes its first row as selected while the window is still being laid out).
+            if !self.startApplied {
+                self.startApplied = true
+                let env = ProcessInfo.processInfo.environment
+                if let start = env["CARRY_START_PAGE"] { self.page = start }
+                if let task = env["CARRY_START_THREAD"] { self.openThread(task) }
+            }
             if self.page == "Projects" { self.loadEfforts() }
             self.run("harvest_status", clearError: false, quiet: true) { self.harvest = $0 }
             if ProcessInfo.processInfo.environment["CARRY_MEASURE_STARTUP"] == "1" { print("carry_workspace_ready"); fflush(stdout) }
@@ -962,8 +1109,9 @@ var versionLabel: String? {
 
 func pageName(_ key: String) -> String {
     switch key {
-    case "Overview": return T("Home", "Ana sayfa")
+    case "Overview": return T("Today", "Bugün")
     case "Projects": return T("Projects", "Projeler")
+    case "Tasks": return T("Tasks", "Görevler")
     case "Vault": return T("Notes", "Notlar")
     case "Graph": return T("Map", "Harita")
     case "Search": return T("Search notes", "Notlarda ara")
@@ -1619,7 +1767,7 @@ struct ReviewView: View {
     func settle(_ it: [String: Any], _ decision: String) {
         let path = str(it, "path"), source = model.vaultSource
         model.request("digest_settle", ["path": path, "source_id": source, "item": str(it, "id"), "decision": decision], clearError: true, quiet: false, orElse: nil) { v in
-            model.loadWork()
+            model.loadWork(); model.discoverSuggestions()
             if str(model.note, "path", "") == path { model.digestEpoch += 1; model.reloadNote() }  // its counts on the right change too
             model.decided(v, path: path, source: source, notice: decision == "accept"
                           ? T("Saved as settled; the unsure mark is gone from the daily note.", "Kesin olarak kaydedildi; günlük nottaki şüpheli işareti kalktı.")
@@ -1921,7 +2069,7 @@ struct DigestItemsView: View {
         let source = model.noteSource
         model.request("digest_accept_all", ["path": path, "source_id": source], clearError: true, quiet: false, orElse: failed) { v in
             let accepted = Int(num(v, "accepted"))
-            model.loadWork()
+            model.loadWork(); model.discoverSuggestions()
             if v["done"] as? Bool == true {
                 model.loadVault()
                 model.decided(v, path: path, source: source, notice: T("\(accepted) item(s) accepted; the draft left Review.", "\(accepted) madde kabul edildi; taslak İncele'den çıktı."))
@@ -1952,7 +2100,7 @@ struct DigestItemsView: View {
         model.request("digest_decide", fields, clearError: true, quiet: false, orElse: failed) { v in
             editing = ""
             let logged = str(v, "logged", "")
-            model.loadWork()
+            model.loadWork(); model.discoverSuggestions()
             if v["done"] as? Bool == true {
                 model.loadVault()
                 // The whole recap at a glance before the next one opens.
@@ -2011,14 +2159,15 @@ struct Overview: View {
                               text: T("Carry connects your AI assistant to your knowledge base.", "Carry, yapay zekâ asistanınızı bilgi bankanıza bağlar."))
                     Button(T("Start setup", "Kuruluma başla")) { model.startOnboarding() }.buttonStyle(.borderedProminent).controlSize(.large)
                 } else {
-                    Text(T("Your work", "İşleriniz")).font(.largeTitle.bold())
+                    Text(Date(), format: .dateTime.weekday(.wide).day().month(.wide)).font(.subheadline.weight(.medium)).foregroundStyle(Desk.green)
+                    Text(T("Today’s work", "Bugünün işleri")).font(.system(size:36,design:.serif))
                     FlowLayout(spacing: 8) {
                         Pill(title: T("Review", "İncele"), icon: "checkmark.circle", count: model.reviewFiles.count) { model.page = "Review" }
                         Pill(title: T("Search notes", "Notlarda ara"), icon: "magnifyingglass") { model.page = "Search" }
                         Pill(title: T("New note", "Yeni not"), icon: "square.and.pencil") { model.showNewNote = true }
                     }
-                    StatusSummary(model: model)
                     SuggestionList(model: model)
+                    StatusSummary(model: model)
                     WorkList(model: model)
                 }
             }.padding(30).frame(maxWidth: .infinity, alignment: .leading)
@@ -2064,6 +2213,7 @@ func savedNotice(_ logged: String, unsure: Bool = false) -> String {
 func suggestionSourceLabel(_ b: [String: Any]) -> String {
     switch str(b, "kind", "") {
     case "trello": return ["Trello", str(b, "board", ""), str(b, "list", "")].filter { !$0.isEmpty }.joined(separator: " · ")
+    case "project": return T("\(str(b, "title", "")) project note", "\(str(b, "title", "")) proje notu")
     case "meeting": return T("Meeting · ", "Toplantı · ") + dayLabel(str(b, "day", ""))
     default: return T("Chat · ", "Sohbet · ") + dayLabel(str(b, "day", ""))
     }
@@ -2090,18 +2240,108 @@ func jobErrorText(_ code: String) -> String {
     case "assistant_not_found", "assistant_failed": return T("The assistant could not be started on this Mac.", "Asistan bu Mac'te başlatılamadı.")
     case "reply_unparseable", "reply_without_draft", "reply_without_sources", "reply_cites_unknown_source":
         return T("The assistant's answer could not be checked against the sources, so it is not shown.", "Asistanın yanıtı kaynaklarla doğrulanamadı; bu yüzden gösterilmiyor.")
+    case "reply_has_unknown_figure":
+        return T("The assistant's answer held a figure that is not in your notes, so it is not shown.", "Asistanın yanıtında notlarınızda olmayan bir rakam vardı; bu yüzden gösterilmiyor.")
     case "process_gone": return T("The run was cut off before it finished. It is not started again by itself.", "Çalışma bitmeden kesildi. Kendiliğinden yeniden başlatılmaz.")
     case "suggestion_changed": return T("The sources changed, so the card was updated. Check it and start again.", "Kaynaklar değişti; kart güncellendi. Yeniden bakıp başlatın.")
-    case "suggestion_gone": return T("This is no longer waiting: the card or its items changed.", "Bu iş artık beklemiyor: kart ya da maddeleri değişti.")
+    case "suggestion_gone": return T("This is no longer waiting: its sources changed.", "Bu iş artık beklemiyor: kaynakları değişti.")
     case "suggestion_source_unreachable": return T("Trello could not be reached to check the card, so nothing was started.", "Kartı kontrol etmek için Trello'ya ulaşılamadı; bu yüzden bir şey başlatılmadı.")
     case "job_no_assistant": return T("No assistant is connected: connect Claude Code under Settings › Assistants.", "Bağlı asistan yok: Ayarlar › Asistanlar bölümünden Claude Code'u bağlayın.")
     case "job_another_running": return T("Another job is running. Start this one when it ends.", "Başka bir iş çalışıyor. O bitince bunu başlatabilirsiniz.")
+    case "invalid_suggestion_options": return T("These choices cannot be saved: at least one source has to stay.", "Bu seçenekler kaydedilemiyor: en az bir kaynak kalmalı.")
     default: return T("The run could not be completed.", "Çalışma tamamlanamadı.")
     }
 }
+/// What a draft is called by its form: on the card ("Output · …"), in Edit and on the result.
+func draftFormatName(_ key: String) -> String {
+    switch key {
+    case "summary": return T("Status summary with sources", "Kaynaklı durum özeti")
+    case "bullets": return T("Status summary as a list", "Madde madde durum özeti")
+    case "message": return T("Short message draft, ready to send", "Gönderilmeye hazır kısa mesaj taslağı")
+    case "email": return T("E-mail draft", "E-posta taslağı")
+    case "report": return T("Short report draft", "Kısa rapor taslağı")
+    case "checklist": return T("Checklist", "Kontrol listesi")
+    case "reply": return T("Reply draft", "Yanıt taslağı")
+    case "comparison": return T("Comparison with sources", "Kaynaklı karşılaştırma")
+    case "table": return T("Table of differences with sources and days", "Kaynak ve tarihleriyle fark tablosu")
+    case "review": return T("Risk review with next steps", "Sonraki adımlarıyla risk değerlendirmesi")
+    default: return key
+    }
+}
+func suggestionKindName(_ key: String) -> String {
+    switch key {
+    case "status_summary": return T("status summaries", "durum özetleri")
+    case "follow_up": return T("follow-up messages", "takip mesajları")
+    case "commitment": return T("things you said you would prepare", "üstlendiğiniz işler")
+    case "decision_compare": return T("decision comparisons", "karar karşılaştırmaları")
+    case "risk_review": return T("risk reviews", "risk değerlendirmeleri")
+    default: return key
+    }
+}
+/// What a suggestion asks to prepare, from its kind and the work it is about.
+func suggestionTitle(_ s: [String: Any]) -> String {
+    if let text = s["text"] as? [String: Any] { return str(text, "title", "") }
+    let p = str(s, "project", ""), named = !p.isEmpty
+    switch str(s, "kind", "") {
+    case "follow_up": return named ? T("Prepare a follow-up message for \(p)", "\(p) için takip mesajı hazırla") : T("Prepare a follow-up message", "Takip mesajı hazırla")
+    case "commitment":
+        if str(s, "purpose", "") == "next_step" { return T("Prepare the next step of \(p)", "\(p) için sıradaki adımı hazırla") }
+        return T("Prepare what you promised for \(p)", "\(p) için üstlendiğiniz işi hazırla")
+    case "decision_compare": return T("Compare the decisions of \(p) that differ", "\(p) için farklı kararları karşılaştır")
+    case "risk_review": return named ? T("Review the risk on \(p)", "\(p) için risk değerlendirmesi hazırla") : T("Review the risk on the overdue delivery", "Geciken teslim için risk değerlendirmesi hazırla")
+    default:
+        switch Int(num(s, "due_in")) {
+        case 0: return T("Prepare a status summary for today's delivery", "Bugünkü teslim için durum özeti hazırla")
+        case 1: return T("Prepare a status summary for tomorrow's delivery", "Yarınki teslim için durum özeti hazırla")
+        default: let n = Int(num(s, "due_in")); return T("Prepare a status summary for the delivery in \(n) days", "\(n) gün sonraki teslim için durum özeti hazırla")
+        }
+    }
+}
+/// Why now, built from what the core found; it says only what the notes show.
+func suggestionWhy(_ s: [String: Any]) -> String {
+    if let text = s["text"] as? [String: Any] { return str(text, "why", "") }
+    let sources = s["sources"] as? [[String: Any]] ?? []
+    if str(s, "kind", "") == "status_summary" {
+        let open = Int(num(s, "open")), done = Int(num(s, "done")), days = Int(num(s, "due_in"))
+        let due = days == 0 ? T("The card is due today.", "Kartın teslimi bugün.") : days == 1 ? T("The card is due tomorrow.", "Kartın teslimi yarın.")
+            : T("The card is due in \(days) days.", "Kartın teslimi \(days) gün sonra.")
+        let meetingsOnly = !sources.dropFirst().contains { str($0, "kind", "") != "meeting" }
+        var items: String
+        if open == 0 { items = T("No open item points at it; \(done) marked done.", "Karta bağlı açık madde yok; \(done) madde bitti olarak işaretli.") }
+        else if meetingsOnly { items = open == 1 ? T("One item from the meeting is still open.", "Toplantıdan bir açık madde var.") : T("\(open) items from the meeting are still open.", "Toplantıdan \(open) açık madde var.") }
+        else { items = open == 1 ? T("One item that points at it is still open.", "Karta bağlı bir açık madde var.") : T("\(open) items that point at it are still open.", "Karta bağlı \(open) açık madde var.") }
+        if open > 0 && done > 0 { items += T(" \(done) marked done.", " \(done) madde bitti olarak işaretli.") }
+        return due + " " + items
+    }
+    var parts: [String] = []
+    for r in s["reasons"] as? [[String: Any]] ?? [] {
+        let meeting = str(r, "origin", "") == "meeting", day = dayLabel(str(r, "day", "")), n = Int(num(r, "count")), days = Int(num(r, "days"))
+        switch str(r, "code", "") {
+        case "waiting": parts.append(meeting ? T("It was left open in the meeting (\(day)); your notes show no answer yet.", "Toplantıda açık kalmış (\(day)); mevcut notlarda yanıt görünmüyor.")
+                                             : T("It was left open in a chat (\(day)); your notes show no answer yet.", "Sohbette açık kalmış (\(day)); mevcut notlarda yanıt görünmüyor."))
+        case "waiting_on": parts.append(T("The project note says you are waiting for this; your notes show no answer yet.", "Proje notu bunu beklediğinizi söylüyor; mevcut notlarda yanıt görünmüyor."))
+        case "next_action": parts.append(T("The next step depends on it: “\(str(r, "text", ""))”.", "Sıradaki adım buna bağlı: «\(str(r, "text", ""))»."))
+        case "promised": parts.append(meeting ? T("You took this on in the meeting (\(day)) and it is still open.", "Bunu toplantıda (\(day)) siz üstlenmişsiniz ve hâlâ açık.")
+                                              : T("You took this on in a chat (\(day)) and it is still open.", "Bunu sohbette (\(day)) siz üstlenmişsiniz ve hâlâ açık."))
+        case "unblocked": parts.append(T("What it waited for is in: “\(str(r, "text", ""))”.", "Beklenen şey gelmiş: «\(str(r, "text", ""))»."))
+        case "figures": parts.append(T("Your notes hold \(n) entries with figures to work from.", "Notlarınızda üzerinde çalışılacak \(n) rakamlı kayıt var."))
+        case "decisions_differ":
+            let d = (r["days"] as? [String] ?? []).map(dayLabel).joined(separator: ", ")
+            parts.append(T("Two accepted decisions on the same matter say different things (\(d)); none says which holds.", "Aynı konuda kabul edilmiş iki karar farklı şeyler söylüyor (\(d)); hangisinin geçerli olduğu yazmıyor."))
+        case "review_passed": parts.append(T("Its review day passed \(-days) days ago.", "Gözden geçirme tarihi \(-days) gün önce geçti."))
+        case "review_near": parts.append(days == 0 ? T("Its review day is today.", "Gözden geçirme tarihi bugün.") : T("Its review day is in \(days) days.", "Gözden geçirme tarihine \(days) gün var."))
+        case "open_checks": parts.append(T("\(n) boxes are still open.", "\(n) kontrol maddesi hâlâ açık."))
+        case "still_waiting": parts.append(T("The project still waits for something.", "Proje hâlâ bir şey bekliyor."))
+        case "card_overdue": parts.append(T("The card's due day passed \(days) days ago.", "Kartın teslim tarihi \(days) gün önce geçti."))
+        case "open_items": parts.append(T("\(n) open items point at it.", "Karta bağlı \(n) açık madde var."))
+        default: break
+        }
+    }
+    return parts.joined(separator: " ")
+}
 
-/// "I can prepare these for you today": at most three suggestions made from the owner's own work,
-/// each with why now, its sources and one Start. Start prepares a draft and nothing else.
+/// "I can prepare these for you today": what runs or has a draft, then at most three new suggestions
+/// made from the owner's own work, each with why now, its output, its sources and one Start.
 struct SuggestionList: View {
     @ObservedObject var model: Model
     var body: some View {
@@ -2110,7 +2350,9 @@ struct SuggestionList: View {
                 Text(T("I can prepare these for you today", "Bugün sizin için hazırlayabilirim")).font(.title3.bold())
                 ForEach(model.suggestionItems.indices, id: \.self) { i in SuggestionCard(model: model, s: model.suggestionItems[i]) }
             }
-            .sheet(isPresented: Binding(get: { !model.jobResult.isEmpty }, set: { if !$0 { model.jobResult = [:] } })) { JobResultSheet(model: model) }
+            .background(Color.clear.sheet(isPresented: Binding(get: { !model.editingSuggestion.isEmpty }, set: { if !$0 { model.editingSuggestion = [:]; model.editError = "" } })) {
+                SuggestionEditSheet(model: model, s: model.editingSuggestion)
+            })
         }
     }
 }
@@ -2124,33 +2366,25 @@ struct SuggestionCard: View {
     var active: Bool { ["queued", "running"].contains(status) }
     var outdated: Bool { s["outdated"] as? Bool == true }
     var sources: [[String: Any]] { s["sources"] as? [[String: Any]] ?? [] }
+    var options: [String: Any] { s["options"] as? [String: Any] ?? [:] }
+    var leftOut: [String] { options["exclude"] as? [String] ?? [] }
     var assistant: [String: Any] { model.suggestions["assistant"] as? [String: Any] ?? [:] }
     var assistantReady: Bool { assistant["available"] as? Bool == true }
-    var title: String {
-        switch Int(num(s, "due_in")) {
-        case 0: return T("Prepare a status summary for today's delivery", "Bugünkü teslim için durum özeti hazırla")
-        case 1: return T("Prepare a status summary for tomorrow's delivery", "Yarınki teslim için durum özeti hazırla")
-        default: let n = Int(num(s, "due_in")); return T("Prepare a status summary for the delivery in \(n) days", "\(n) gün sonraki teslim için durum özeti hazırla")
-        }
+    var proposed: Bool { str(s, "origin", "") == "model" }
+    var subtitle: String {
+        if str(s, "kind", "") == "status_summary" { return str(s, "title", "") }
+        let focus = str(s, "focus", "")
+        return proposed || focus.isEmpty || focus == str(s, "project", "") ? "" : "«\(focus)»"
     }
-    var why: String {
-        let open = Int(num(s, "open")), done = Int(num(s, "done")), days = Int(num(s, "due_in"))
-        let due = days == 0 ? T("The card is due today.", "Kartın teslimi bugün.") : days == 1 ? T("The card is due tomorrow.", "Kartın teslimi yarın.")
-            : T("The card is due in \(days) days.", "Kartın teslimi \(days) gün sonra.")
-        let meetingsOnly = !sources.dropFirst().contains { str($0, "kind", "") != "meeting" }
-        var items: String
-        if open == 0 { items = T("No open item points at it; \(done) marked done.", "Karta bağlı açık madde yok; \(done) madde bitti olarak işaretli.") }
-        else if meetingsOnly { items = open == 1 ? T("One item from the meeting is still open.", "Toplantıdan bir açık madde var.") : T("\(open) items from the meeting are still open.", "Toplantıdan \(open) açık madde var.") }
-        else { items = open == 1 ? T("One item that points at it is still open.", "Karta bağlı bir açık madde var.") : T("\(open) items that point at it are still open.", "Karta bağlı \(open) açık madde var.") }
-        if open > 0 && done > 0 { items += T(" \(done) marked done.", " \(done) madde bitti olarak işaretli.") }
-        return due + " " + items + " " + T("I can compare what is finished and what is missing with their sources and prepare a draft you can add to the card.",
-                                           "Tamamlananları ve eksikleri kaynaklarıyla karşılaştırıp karta ekleyebileceğiniz bir taslak hazırlayabilirim.")
+    var output: String {
+        if let text = s["text"] as? [String: Any], str(options, "format", "") == str(s, "format", (s["formats"] as? [String] ?? [""]).first ?? "") { return str(text, "deliverable", "") }
+        return draftFormatName(str(options, "format", ""))
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
-                Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: Desk.symbol(str(s,"kind",""))).foregroundStyle(Desk.green)
+                Text(suggestionTitle(s)).font(.headline).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if !status.isEmpty {
                     let state = jobStateName(status)
@@ -2160,18 +2394,29 @@ struct SuggestionCard: View {
                     }
                 }
             }
-            Text(str(s, "title", "")).font(.callout.weight(.medium))
-            Text(why).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !subtitle.isEmpty { Text(subtitle).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true) }
+            Text(suggestionWhy(s)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(T("Output", "Çıktı")).font(.caption.weight(.semibold))
+                Text("· " + output).font(.caption).foregroundStyle(.secondary)
+                if !str(options, "note", "").isEmpty { Text(T("· with your note", "· notunuzla")).font(.caption).foregroundStyle(.secondary) }
+            }
             FlowLayout(spacing: 6) {
+                Text(T("Sources", "Kaynaklar")).font(.caption.weight(.semibold)).padding(.vertical, 2)
                 ForEach(sources.indices, id: \.self) { i in
+                    let out = leftOut.contains(str(sources[i], "ref", ""))
                     Button { openWork(model, sources[i]) } label: {
-                        Text(suggestionSourceLabel(sources[i])).font(.caption).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 2).background(Color.secondary.opacity(0.12)).clipShape(Capsule())
-                    }.buttonStyle(.plain).help(T("Open", "Aç"))
+                        Text(suggestionSourceLabel(sources[i])).font(.caption).lineLimit(1).strikethrough(out).padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.12)).clipShape(Capsule()).opacity(out ? 0.5 : 1)
+                    }.buttonStyle(.plain).help(out ? T("Left out of the draft", "Taslağın dışında bırakıldı") : T("Open", "Aç"))
                 }
-                Text(T("\(sources.count) sources", "\(sources.count) kaynak")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
+                if proposed {
+                    Text(T("proposed by your assistant", "asistanınızın önerisi")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 2)
+                        .help(T("Found by your assistant in short passages of this project; its sources and quotes were checked.", "Asistanınız bu projenin kısa pasajlarında buldu; kaynakları ve alıntıları doğrulandı."))
+                }
             }
             if s["gone"] as? Bool == true {
-                Text(T("The card is no longer on your list; this is what was started for it.", "Kart artık listenizde değil; bu, onun için başlatılan iş.")).font(.caption).foregroundStyle(.secondary)
+                Text(T("Its sources no longer ask for this; this is what was started for it.", "Kaynakları artık bunu gerektirmiyor; bu, onun için başlatılan iş.")).font(.caption).foregroundStyle(.secondary)
             }
             if let refused = model.jobErrors[id] {
                 Text(jobErrorText(refused)).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -2185,63 +2430,774 @@ struct SuggestionCard: View {
             }
             HStack(spacing: 10) {
                 if active {
+                    Button(T("Watch", "İzle")) { model.openThread(str(s, "thread", "")) }.buttonStyle(.borderedProminent)
                     Button(T("Stop", "Durdur")) { model.stopJob(str(run, "id", "")) }
                 } else if status == "ready" {
                     if outdated {
                         Button(T("Start again", "Yeniden başlat")) { model.startJob(s) }
                             .buttonStyle(.borderedProminent).disabled(!assistantReady || model.activeJob != nil || !model.jobStarting.isEmpty)
-                        Button(T("Open the old draft", "Eski taslağı aç")) { model.openJobResult(str(run, "id", "")) }
+                        Button(T("Open the old draft", "Eski taslağı aç")) { model.openThread(str(s, "thread", "")) }
                     } else {
-                        Button(T("Open the draft", "Taslağı aç")) { model.openJobResult(str(run, "id", "")) }.buttonStyle(.borderedProminent)
+                        Button(T("Open the task", "Görevi aç")) { model.openThread(str(s, "thread", "")) }.buttonStyle(.borderedProminent)
                     }
                     Button(T("Remove", "Kaldır")) { model.hideSuggestion(s) }
                         .help(T("Takes the card away; the work itself stays on your list.", "Kartı kaldırır; işin kendisi listenizde kalır."))
                 } else if s["gone"] as? Bool != true {
+                    if s["drafted"] as? Bool == true {
+                        // Its task has a draft, however the last run ended: that is where to go on.
+                        Button(T("Open the task", "Görevi aç")) { model.openThread(str(s, "thread", "")) }.buttonStyle(.borderedProminent)
+                    }
                     Button(status.isEmpty ? T("Start", "Başlat") : T("Start again", "Yeniden başlat")) { model.startJob(s) }
                         .buttonStyle(.borderedProminent).disabled(!assistantReady || model.activeJob != nil || !model.jobStarting.isEmpty)
-                    Button(T("Later", "Ertele")) { model.snoozeSuggestion(s) }.help(T("Shows again tomorrow.", "Yarın yeniden gösterir."))
-                    Button(T("Don't suggest", "Önerme")) { model.hideSuggestion(s) }
-                        .help(T("Stays away until its sources say something new.", "Kaynaklarında yeni bir şey olana kadar önerilmez."))
+                    Button(T("Edit", "Düzenle")) { model.editError = ""; model.editingSuggestion = s }
+                        .help(T("Choose the form of the draft and which sources it uses.", "Taslağın biçimini ve hangi kaynakları kullanacağını seçin."))
+                    Button(T("Later", "Ertele")) { model.snoozeSuggestion(s) }.help(T("Not now: shows again tomorrow.", "Şimdi değil: yarın yeniden gösterir."))
+                    Menu {
+                        Button(T("Already done", "Zaten yapıldı")) { model.declineSuggestion(s, "done") }
+                        Button(T("Not mine", "Bana ait değil")) { model.declineSuggestion(s, "not_mine") }
+                        Button(T("Show fewer of this kind", "Bu türü daha az göster")) { model.declineSuggestion(s, "less") }
+                    } label: { Text(T("Don't suggest", "Önerme")) } primaryAction: { model.hideSuggestion(s) }
+                    .fixedSize().help(T("Stays away until its sources say something new. The work itself is not closed.", "Kaynaklarında yeni bir şey olana kadar önerilmez. İşin kendisi kapanmaz."))
                 }
-                Spacer()
-                Text(T("Prepares a draft only: nothing is sent, the card is not changed, the work is not closed.",
-                       "Yalnızca taslak hazırlar: bir şey gönderilmez, kart değişmez, iş kapanmaz.")).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-            }.controlSize(.small)
-        }.padding(14).background(Color.accentColor.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 10))
+            }.controlSize(.regular)
+            Label(T("Draft only · Nothing is sent", "Yalnızca taslak · Gönderim yapılmaz"),systemImage:"lock")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(18).background(Desk.paper,in:RoundedRectangle(cornerRadius:15))
+        .overlay(RoundedRectangle(cornerRadius:15).stroke(Desk.rule))
     }
 }
 
-/// The draft a run produced, with the sources it cited. It stays on this Mac until the owner copies it.
-struct JobResultSheet: View {
+/// Edit: the form and length of the draft, a note of the owner's, and sources to leave out. It
+/// can only narrow what the assistant reads; it adds no source and sends nothing.
+struct SuggestionEditSheet: View {
     @ObservedObject var model: Model
-    @State private var copied = false
-    var sources: [[String: Any]] { model.jobResult["sources"] as? [[String: Any]] ?? [] }
+    let s: [String: Any]
+    @State private var format = ""
+    @State private var length = "short"
+    @State private var note = ""
+    @State private var leftOut: Set<String> = []
+    var sources: [[String: Any]] { s["sources"] as? [[String: Any]] ?? [] }
+    var formats: [String] { s["formats"] as? [String] ?? [] }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(T("Status summary draft", "Durum özeti taslağı")).font(.title3.bold())
-            Text(str(model.jobResult, "title", "")).foregroundStyle(.secondary)
-            ScrollView {
-                Text(str(model.jobResult, "draft", "")).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            }.background(Color.secondary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 8))
-            FlowLayout(spacing: 6) {
-                ForEach(sources.indices, id: \.self) { i in
-                    Button { openWork(model, sources[i]); if sources[i]["url"] == nil { model.jobResult = [:] } } label: {
-                        Text(str(sources[i], "ref", "") + " · " + suggestionSourceLabel(sources[i])).font(.caption).lineLimit(1)
-                            .padding(.horizontal, 7).padding(.vertical, 2).background(Color.secondary.opacity(0.12)).clipShape(Capsule())
-                    }.buttonStyle(.plain).help(T("Open", "Aç"))
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            Text(T("Edit the draft", "Taslağı düzenle")).font(.title3.bold())
+            Text(suggestionTitle(s)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(T("Form", "Biçim")).font(.headline)
+                Picker("", selection: $format) { ForEach(formats, id: \.self) { Text(draftFormatName($0)).tag($0) } }.labelsHidden().pickerStyle(.radioGroup)
             }
             HStack {
-                Text(T("Nothing was written to Trello. The work stays open until you close it.", "Trello'ya bir şey yazılmadı. İş, siz kapatana kadar açık kalır.")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(copied ? T("Copied", "Kopyalandı") : T("Copy", "Kopyala")) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(str(model.jobResult, "draft", ""), forType: .string)
-                    copied = true
-                }
-                Button(T("Close", "Kapat")) { model.jobResult = [:] }.keyboardShortcut(.cancelAction)
+                Text(T("Length", "Uzunluk")).font(.headline)
+                Picker("", selection: $length) { Text(T("Short", "Kısa")).tag("short"); Text(T("Medium", "Orta")).tag("medium") }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
-        }.padding(20).frame(width: 560, height: 460)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(T("Sources the draft uses", "Taslağın kullanacağı kaynaklar")).font(.headline)
+                ForEach(sources.indices, id: \.self) { i in
+                    let ref = str(sources[i], "ref", "")
+                    Toggle(suggestionSourceLabel(sources[i]), isOn: Binding(get: { !leftOut.contains(ref) }, set: { if $0 { leftOut.remove(ref) } else { leftOut.insert(ref) } }))
+                }
+                Text(T("You can leave a source out. No other source can be added here.", "Bir kaynağı dışarıda bırakabilirsiniz. Buradan başka kaynak eklenemez.")).font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(T("Your note (optional)", "Notunuz (isteğe bağlı)")).font(.headline)
+                TextField(T("For example: keep it polite and short", "Örneğin: kibar ve kısa olsun"), text: $note, axis: .vertical).lineLimit(2...3).textFieldStyle(.roundedBorder)
+                Text(T("\(note.count)/300 · It shapes the draft only; it sends nothing and opens no other note.", "\(note.count)/300 · Yalnızca taslağı biçimlendirir; bir şey göndermez, başka not açmaz.")).font(.caption).foregroundStyle(note.count > 300 ? .orange : .secondary)
+            }
+            if !model.editError.isEmpty { Text(jobErrorText(model.editError)).font(.caption).foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button(T("Cancel", "Vazgeç")) { model.editingSuggestion = [:]; model.editError = "" }.keyboardShortcut(.cancelAction)
+                Button(T("Save", "Kaydet")) {
+                    model.saveSuggestionOptions(s, ["format": format, "length": length, "note": note, "exclude": Array(leftOut).sorted()])
+                }.buttonStyle(.borderedProminent).disabled(note.count > 300).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20).frame(width: 520)
+        .onAppear {
+            let options = s["options"] as? [String: Any] ?? [:]
+            format = str(options, "format", formats.first ?? ""); length = str(options, "length", "short")
+            note = str(options, "note", ""); leftOut = Set(options["exclude"] as? [String] ?? [])
+        }
+    }
+}
+
+// MARK: - Tasks
+
+func taskStateName(_ key: String) -> (String, Color) {
+    switch key {
+    case "needs_reply": return (T("Waiting for your answer", "Yanıtınızı bekliyor"), .orange)
+    case "empty": return (T("No draft yet", "Henüz taslak yok"), .secondary)
+    case "ready": return (T("Ready", "Hazır"), .green)
+    default: return jobStateName(key)
+    }
+}
+func taskFilterName(_ key: String) -> String {
+    switch key {
+    case "running": return T("Running", "Çalışıyor")
+    case "needs_reply": return T("Waiting for you", "Yanıt bekliyor")
+    case "ready": return T("Ready", "Hazır")
+    case "archived": return T("Archive", "Arşiv")
+    default: return T("All", "Tümü")
+    }
+}
+/// A task's title as its list and its page show it: what is prepared, for which work.
+func taskTitle(_ t: [String: Any]) -> String {
+    let card = t["card"] as? [String: Any] ?? [:]
+    let made = card.isEmpty ? "" : suggestionTitle(card)
+    return made.isEmpty ? str(t, "title", "") : made
+}
+func clockLabel(_ at: Double) -> String {
+    let f = DateFormatter(); f.locale = Lang.locale
+    f.setLocalizedDateFormatFromTemplate(Calendar.current.isDateInToday(Date(timeIntervalSince1970: at)) ? "HHmm" : "dMMMHHmm")
+    return f.string(from: Date(timeIntervalSince1970: at))
+}
+/// A reason a message or a version change was refused, in plain words.
+func taskErrorText(_ code: String) -> String {
+    switch code {
+    case "message_empty": return T("Write something first.", "Önce bir şey yazın.")
+    case "message_too_long": return T("That is too long for one message. Shorten it and send again.", "Bu, tek mesaj için fazla uzun. Kısaltıp yeniden gönderin.")
+    case "thread_no_sources": return T("None of this task's sources is open to it any more, so the assistant has nothing to work from.", "Bu görevin kaynaklarından hiçbiri artık erişilebilir değil; asistanın dayanacağı bir şey kalmadı.")
+    case "thread_running": return T("Stop the run first, then archive.", "Önce çalışmayı durdurun, sonra arşivleyin.")
+    case "thread_archived": return T("This task is archived. Bring it back to write to it.", "Bu görev arşivde. Yazmak için arşivden çıkarın.")
+    case "turn_too_large": return T("This is too much for one turn. Ask for a narrower part.", "Bu, tek tur için fazla büyük. Daha dar bir kısmını isteyin.")
+    case "job_another_running": return T("The assistant is busy with another run. Your text is kept; send it when that ends.", "Asistan başka bir çalışmayla meşgul. Yazdığınız duruyor; o bitince gönderin.")
+    case "reply_unknown_type", "reply_without_message", "reply_wrong_version": return jobErrorText("reply_unparseable")
+    default: return jobErrorText(code)
+    }
+}
+
+/// Tasks ("Görev ve belge"): the list in the middle, the chosen task on the right with its draft
+/// above and the talk below. In a narrow window the list and the task take turns.
+// MARK: - Task workspace
+private enum Desk {
+    static func color(_ light: (CGFloat,CGFloat,CGFloat), _ dark: (CGFloat,CGFloat,CGFloat)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        })
+    }
+    static let green = color((0.07,0.38,0.31),(0.52,0.86,0.74))
+    static let paper = color((1,0.997,0.982),(0.126,0.14,0.137))
+    static let fog = color((0.963,0.966,0.945),(0.105,0.117,0.112))
+    static let selected = color((0.88,0.935,0.905),(0.14,0.25,0.215))
+    static let rule = Color.primary.opacity(0.105)
+    static func symbol(_ kind: String) -> String {
+        switch kind {
+        case "follow_up": return "envelope"
+        case "decision_compare": return "arrow.left.arrow.right"
+        case "risk_review": return "flag"
+        case "commitment": return "checklist"
+        default: return "doc.text"
+        }
+    }
+}
+
+struct TasksView: View {
+    @ObservedObject var model: Model
+    private var idea: [String: Any]? { model.pendingIdeas.first { str($0, "id", "") == model.selectedIdea } }
+    private var selected: Bool { !model.selectedThread.isEmpty || idea != nil }
+    var body: some View {
+        GeometryReader { geo in
+            let wide = geo.size.width >= 744
+            HStack(spacing: 0) {
+                if wide || !selected {
+                    TaskRail(model: model).frame(width: wide ? min(286, max(232, geo.size.width * 0.27)) : geo.size.width)
+                    if wide { Divider() }
+                }
+                if wide || selected {
+                    Group {
+                        if let idea {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 19) {
+                                    if !wide {
+                                        Button { model.previewIdea("") } label: { Label(T("Tasks", "Görevler"), systemImage: "chevron.left") }.buttonStyle(.link)
+                                    }
+                                    Label(T("Suggested for today","Bugünün önerisi"), systemImage: "sparkles").foregroundStyle(Desk.green).font(.headline)
+                                    SuggestionCard(model: model, s: idea)
+                                }.padding(24)
+                            }
+                            .sheet(isPresented: Binding(get: { !model.editingSuggestion.isEmpty }, set: { if !$0 { model.editingSuggestion = [:]; model.editError = "" } })) {
+                                SuggestionEditSheet(model: model, s: model.editingSuggestion)
+                            }
+                        } else if !model.selectedThread.isEmpty {
+                            TaskDetail(model: model, wide: wide && geo.size.height >= 600)
+                        } else if model.threadRows.isEmpty && model.threadQuery.isEmpty && model.threadFilter == "all" && !model.work.isEmpty {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 20) {
+                                    Text(T("Today", "Bugün")).font(.system(size: 28, weight: .medium, design: .serif))
+                                    WorkList(model: model)
+                                }.padding(24)
+                            }
+                        } else {
+                            VStack(spacing: 15) {
+                                Image(systemName: "doc.text.magnifyingglass").font(.system(size: 28)).foregroundStyle(Desk.green)
+                                    .frame(width: 62, height: 62).background(Desk.selected, in: Circle())
+                                Text(T("Your workspace", "Çalışma alanın")).font(.system(size: 29, design: .serif))
+                                Text(T("Choose a task to view the draft, sources and conversation.", "Taslağı, kaynakları ve sohbeti görmek için bir görev seç."))
+                                    .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 330)
+                                Button(T("View today's work", "Bugünün işlerine bak")) { model.page = "Overview" }.controlSize(.large)
+                            }.padding()
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .background(Desk.paper)
+            .onChange(of: model.threadRows.compactMap { $0["id"] as? String } + model.pendingIdeas.compactMap { $0["id"] as? String }, initial: true) {
+                guard wide, !selected, model.threadQuery.isEmpty, model.threadFilter == "all" else { return }
+                if let first = model.threadRows.first {
+                    model.selectedThread = str(first, "id", "")
+                    model.loadThread(markRead: false)
+                } else if let first = model.pendingIdeas.first { model.previewIdea(str(first, "id", "")) }
+            }
+        }
+        .tint(Desk.green)
+        .onAppear { model.loadThreads(); model.loadSuggestions(); model.loadThread(markRead: false) }
+    }
+}
+
+private struct DeskItem: Identifiable {
+    let data: [String: Any]
+    var id: String { str(data, "id", "") }
+}
+
+struct TaskRail: View {
+    @ObservedObject var model: Model
+    let filters = ["all", "running", "needs_reply", "ready", "archived"]
+    var ideas: [[String: Any]] {
+        guard model.threadFilter == "all" else { return [] }
+        return model.pendingIdeas.filter { model.threadQuery.isEmpty || (suggestionTitle($0) + " " + str($0,"project","")).localizedCaseInsensitiveContains(model.threadQuery) }
+    }
+    func section(_ title: String) -> some View {
+        Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.secondary).padding(.horizontal,12).padding(.top,15).padding(.bottom,4)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(T("Tasks", "Görevler")).font(.system(size: 20,weight: .semibold))
+                Spacer()
+                Menu {
+                    Picker("", selection: $model.threadFilter) { ForEach(filters, id: \.self) { Text(taskFilterName($0)).tag($0) } }
+                } label: { Image(systemName: "line.3.horizontal.decrease.circle").font(.title3) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(T("Filter tasks","Görevleri filtrele"))
+            }.padding(.horizontal,8)
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(T("Search tasks", "Görevlerde ara"), text: $model.threadQuery).textFieldStyle(.plain)
+                if !model.threadQuery.isEmpty {
+                    Button { model.threadQuery = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain).accessibilityLabel(T("Clear","Temizle"))
+                }
+            }.padding(9).background(Color.secondary.opacity(0.085),in: RoundedRectangle(cornerRadius: 9)).padding(.horizontal,4)
+            if model.threadFilter != "all" {
+                Button { model.threadFilter = "all" } label: { Label(taskFilterName(model.threadFilter), systemImage:"xmark.circle") }.buttonStyle(.link).padding(.horizontal,8)
+            }
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing: 5) {
+                    if !ideas.isEmpty {
+                        section(T("Suggested", "Önerilenler"))
+                        ForEach(ideas.map(DeskItem.init)) { item in TaskRow(model: model, t: item.data, idea: true) }
+                    }
+                    if !model.threadRows.isEmpty {
+                        section(T("My tasks", "Görevlerim"))
+                        ForEach(model.threadRows.map(DeskItem.init)) { item in TaskRow(model: model, t: item.data) }
+                    } else if ideas.isEmpty {
+                        Text(T("No matching tasks", "Görev bulunamadı")).foregroundStyle(.secondary).padding()
+                        Button(T("View today's work","Bugünün işlerine bak")) { model.page = "Overview" }.buttonStyle(.link).padding(.horizontal)
+                    }
+                    if let total = model.threads["total"] as? Int, total > model.threadRows.count {
+                        Text(T("Search to find older tasks.", "Eski görevler için arama yapın.")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 11).padding(.top, 20).background(Desk.fog)
+        .onChange(of: model.threadFilter) { _, _ in model.loadThreads() }
+        .onChange(of: model.threadQuery) { _, _ in model.loadThreads() }
+    }
+}
+
+struct TaskRow: View {
+    @ObservedObject var model: Model
+    let t: [String: Any]
+    var idea = false
+    var rowID: String { str(t,"id","") }
+    var chosen: Bool { rowID == (idea ? model.selectedIdea : model.selectedThread) }
+    var title: String { idea ? suggestionTitle(t) : taskTitle(t) }
+    var body: some View {
+        let state = taskStateName(str(t, "state", ""))
+        let project = str(t, "project", "")
+        Button {
+            if idea { model.previewIdea(rowID) } else { model.openThread(rowID) }
+        } label: {
+            VStack(alignment:.leading,spacing:7) {
+                HStack(spacing:6) {
+                    Image(systemName: idea ? "sparkles" : Desk.symbol(str(t,"kind",""))).foregroundStyle(Desk.green)
+                    Text(project.isEmpty ? (idea ? T("Suggestion","Öneri") : T("Task","Görev")) : project).lineLimit(1)
+                    Spacer(minLength:0)
+                    if !idea { Text(ago(num(t,"last_at"))).lineLimit(1) }
+                }.font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.system(size:14,weight:.medium)).multilineTextAlignment(.leading).lineLimit(3).fixedSize(horizontal:false,vertical:true)
+                if !idea {
+                    HStack(spacing:6) {
+                        if ["running","queued"].contains(str(t,"state","")) { ProgressView().controlSize(.mini) }
+                        else { Circle().fill(state.1).frame(width:6,height:6) }
+                        Text(state.0).font(.caption)
+                        Spacer()
+                        if t["unread"] as? Bool == true && !chosen { Image(systemName:"envelope.badge").foregroundStyle(Desk.green).accessibilityLabel(T("Unread","Okunmadı")) }
+                    }
+                }
+            }.padding(13).frame(maxWidth:.infinity,alignment:.leading)
+             .background(chosen ? Desk.selected : Desk.paper,in:RoundedRectangle(cornerRadius:12))
+             .overlay(RoundedRectangle(cornerRadius:12).stroke(chosen ? Desk.green : Desk.rule))
+             .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(title)
+    }
+}
+
+struct TaskDetail: View {
+    @ObservedObject var model: Model
+    let wide: Bool
+    @State private var tab = "document"
+    @State private var share: CGFloat = 0.5      // of the height, for the draft; the rest is the talk
+    @State private var dragFrom: CGFloat?
+    var t: [String: Any] { model.thread }
+    var versions: [[String: Any]] { t["versions"] as? [[String: Any]] ?? [] }
+    var body: some View {
+        if t.isEmpty {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                header.padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 16)
+                Divider()
+                if versions.isEmpty {
+                    TaskTalk(model: model)
+                } else if wide {
+                    // The draft above, the talk below, the line between them dragged by the owner.
+                    GeometryReader { area in
+                        let top = max(120, min(area.size.height - 236, area.size.height * share))
+                        VStack(spacing: 0) {
+                            TaskDocument(model: model).frame(height: top)
+                            Capsule().fill(Color.secondary.opacity(0.35)).frame(width:42,height:4).frame(maxWidth:.infinity).padding(.vertical,4).contentShape(Rectangle())
+                                .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+                                .gesture(DragGesture().onChanged { drag in
+                                    let from = dragFrom ?? top
+                                    dragFrom = from
+                                    share = min(0.82, max(0.18, (from + drag.translation.height) / max(area.size.height, 1)))
+                                }.onEnded { _ in dragFrom = nil })
+                                .accessibilityLabel(T("Divider between the draft and the talk", "Belge ile sohbet arasındaki ayırıcı"))
+                            TaskTalk(model: model).frame(maxHeight: .infinity)
+                        }
+                    }
+                } else {
+                    Picker("", selection: $tab) { Text(T("Draft", "Belge")).tag("document"); Text(T("Talk", "Sohbet")).tag("talk") }
+                        .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 22).padding(.vertical, 8)
+                    // Both stay alive, so what was typed and where each was scrolled survive the switch.
+                    ZStack {
+                        TaskDocument(model: model).opacity(tab == "document" ? 1 : 0).allowsHitTesting(tab == "document")
+                        TaskTalk(model: model).opacity(tab == "talk" ? 1 : 0).allowsHitTesting(tab == "talk")
+                    }
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .sheet(isPresented: $model.showSources) {
+                VStack(alignment: .leading,spacing: 0) {
+                    HStack {
+                        Label(T("Sources and history","Kaynaklar ve geçmiş"),systemImage:"books.vertical").font(.headline)
+                        Spacer()
+                        Button(T("Done","Kapat")) { model.showSources = false }.keyboardShortcut(.cancelAction)
+                    }.padding(18)
+                    Divider()
+                    TaskSources(model:model)
+                }.frame(width: 480,height: 480).background(Desk.paper)
+            }
+        }
+    }
+    var header: some View {
+        let state = taskStateName(str(t, "state", ""))
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if !wide {
+                    Button { model.selectedThread = ""; model.thread = [:] } label: { Label(T("Tasks", "Görevler"), systemImage: "chevron.left") }.buttonStyle(.link)
+                }
+                Text(str(t, "project", "")).font(.caption.weight(.semibold)).textCase(.uppercase).kerning(1).foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    if model.threadActive { ProgressView().controlSize(.mini) }
+                    Text("· " + state.0).font(.caption.weight(.medium)).foregroundStyle(state.1)
+                }.accessibilityElement(children: .combine)
+                Spacer()
+                if model.threadActive { Button(T("Stop", "Durdur")) { model.stopThread() }.keyboardShortcut(".", modifiers: .command) }
+                Button { model.showSources.toggle() } label: { Label(T("Sources", "Kaynaklar"), systemImage: "books.vertical") }
+                    .help(T("The passages this task rests on, and what happened when.", "Bu görevin dayandığı pasajlar ve neyin ne zaman olduğu."))
+                Menu {
+                    if t["archived"] as? Bool == true { Button(T("Bring back from the archive", "Arşivden çıkar")) { model.archiveThread(false) } }
+                    else { Button(T("Archive", "Arşivle")) { model.archiveThread(true) }.disabled(model.threadActive) }
+                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                    .help(T("Archiving hides the task. It does not close the work it is about.", "Arşivlemek görevi gizler. Asıl işi kapatmaz."))
+            }.controlSize(.small)
+            Text(taskTitle(t)).font(.system(size: 28, design: .serif)).lineLimit(2).help(taskTitle(t))
+            let why = suggestionWhy(t["card"] as? [String: Any] ?? [:])
+            if !why.isEmpty { Text(why).font(.callout).foregroundStyle(.secondary).lineLimit(2).help(why) }
+        }
+    }
+}
+
+/// The draft: one version at a time, never changed in place. A change is a new version; an old
+/// one can be looked at, compared and restored.
+struct TaskDocument: View {
+    @ObservedObject var model: Model
+    @State private var editing = false
+    @State private var edited = ""
+    @State private var copied = false
+    var t: [String: Any] { model.thread }
+    var id: String { str(t, "id", "") }
+    var versions: [[String: Any]] { t["versions"] as? [[String: Any]] ?? [] }
+    var active: Int { Int(num(t, "active_version")) }
+    var shown: Int { model.shownVersion(t) }
+    var version: [String: Any] { versions.first { Int(num($0, "number")) == shown } ?? versions.last ?? [:] }
+    var comparing: Bool { !model.comparison.isEmpty && Int(num(model.comparison, "newer")) == shown }
+    func name(_ v: [String: Any]) -> String {
+        let n = Int(num(v, "number"))
+        var label = "v\(n)"
+        switch str(v, "origin", "") {
+        case "restore": label += T(" · restored from v\(Int(num(v, "parent")))", " · v\(Int(num(v, "parent"))) geri yüklendi")
+        case "owner": label += T(" · your edit", " · sizin düzenlemeniz")
+        default: break
+        }
+        return n == active ? label + T(" · current", " · güncel") : label
+    }
+    var difference: AttributedString {
+        var out = AttributedString()
+        for part in model.comparison["parts"] as? [[String: Any]] ?? [] {
+            var piece = AttributedString(str(part, "text", ""))
+            switch str(part, "op", "") {
+            case "removed": piece.strikethroughStyle = .single; piece.foregroundColor = .red
+            case "added": piece.backgroundColor = Color.green.opacity(0.25)
+            default: break
+            }
+            out += piece
+        }
+        return out
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Picker(T("Version", "Sürüm"), selection: Binding(get: { shown }, set: { model.pickedVersion[id] = $0 == active ? nil : $0; model.comparison = [:]; editing = false })) {
+                    ForEach(versions.indices, id: \.self) { i in Text(name(versions[i])).tag(Int(num(versions[i], "number"))) }
+                }.labelsHidden().frame(maxWidth: 146).disabled(editing).accessibilityLabel(T("Version", "Sürüm"))
+                if versions.count > 1 && !editing {
+                    Menu(comparing ? T("Comparing with v\(Int(num(model.comparison, "older")))", "v\(Int(num(model.comparison, "older"))) ile karşılaştırılıyor") : T("Compare", "Karşılaştır")) {
+                        ForEach(versions.indices, id: \.self) { i in
+                            let n = Int(num(versions[i], "number"))
+                            if n != shown { Button(T("with v\(n)", "v\(n) ile")) { model.compareVersions(n, shown) } }
+                        }
+                        if comparing { Divider(); Button(T("Stop comparing", "Karşılaştırmayı kapat")) { model.comparison = [:] } }
+                    }.fixedSize()
+                }
+                if shown != active && !editing {
+                    Button(T("Restore", "Geri yükle")) { model.restoreVersion(shown) }
+                        .help(T("Makes this draft the current one again as a new version. Nothing is deleted.", "Bu taslağı yeni bir sürüm olarak yeniden güncel yapar. Hiçbir şey silinmez."))
+                }
+                Spacer()
+                Image(systemName: "lock").foregroundStyle(.secondary).accessibilityLabel(T("Not sent", "Gönderilmedi"))
+                    .help(T("Carry prepares the draft here. It sends nothing, writes to no card and closes no work.", "Carry taslağı burada hazırlar. Hiçbir şey göndermez, karta yazmaz, işi kapatmaz."))
+                if editing {
+                    Button(T("Cancel", "Vazgeç")) { editing = false }
+                    Button(T("Save version", "Sürümü kaydet")) { model.saveVersion(edited, from: shown) { editing = false } }.buttonStyle(.borderedProminent)
+                } else {
+                    Button(T("Edit", "Düzenle")) { edited = str(version, "text", ""); editing = true; model.comparison = [:] }
+                    Button(copied ? T("Copied", "Kopyalandı") : T("Copy", "Kopyala")) {
+                        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(str(version, "text", ""), forType: .string); copied = true
+                    }
+                }
+            }.controlSize(.small)
+            if editing {
+                TextEditor(text: $edited).font(.body).padding(6).background(Color.secondary.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel(T("Draft text", "Taslak metni"))
+            } else {
+                ScrollView {
+                    Group {
+                        if comparing { Text(difference) } else { Text(str(version, "text", "")) }
+                    }.font(.system(size:15)).textSelection(.enabled).lineSpacing(5).frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                }.background(Desk.paper,in:RoundedRectangle(cornerRadius:14))
+                .overlay(RoundedRectangle(cornerRadius:14).stroke(Desk.rule))
+            }
+        }
+        .padding(.horizontal, 22).padding(.vertical, 14).background(Desk.fog)
+        .onChange(of: id) { _, _ in editing = false; copied = false }
+        .onChange(of: shown) { _, _ in copied = false }
+    }
+}
+
+/// The talk with the assistant about this task, and the box the owner writes in. Only what was
+/// recorded is shown: messages, versions and how a run ended, nothing made up while it works.
+struct TaskTalk: View {
+    @ObservedObject var model: Model
+    @FocusState private var writing: Bool
+    var t: [String: Any] { model.thread }
+    var id: String { str(t, "id", "") }
+    var messages: [[String: Any]] { t["messages"] as? [[String: Any]] ?? [] }
+    var versions: [[String: Any]] { t["versions"] as? [[String: Any]] ?? [] }
+    var run: [String: Any] { t["run"] as? [String: Any] ?? [:] }
+    var text: Binding<String> { Binding(get: { model.drafts[id] ?? "" }, set: { model.drafts[id] = $0 }) }
+    var canSend: Bool { !(model.drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.sending.isEmpty && !model.threadActive }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if t["more"] as? Bool == true {
+                        Button(T("Earlier messages", "Daha eski mesajlar")) { model.talkLimit += 50; model.loadThread() }.buttonStyle(.link).frame(maxWidth: .infinity)
+                    }
+                    ForEach(messages.indices, id: \.self) { i in TaskMessage(model: model, m: messages[i]) }
+                    status
+                }.padding(.horizontal, 22).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .defaultScrollAnchor(.bottom)   // stays at the newest message, unless the owner scrolled up to read
+            composer.padding(.horizontal, 20).padding(.top, 6).padding(.bottom,16)
+        }
+    }
+    @ViewBuilder var status: some View {
+        let state = str(t, "state", "")
+        if model.threadActive {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(state == "queued" ? T("Queued", "Sırada") : T("The assistant is working", "Asistan çalışıyor")).foregroundStyle(.secondary)
+                if let started = run["started_at"] as? Double { Text(T("since ", "başlangıç ") + clockLabel(started)).font(.caption).foregroundStyle(.secondary) }
+                Button(T("Stop", "Durdur")) { model.stopThread() }.controlSize(.small)
+            }
+        } else if ["failed", "interrupted", "stopped"].contains(state) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(state == "stopped" ? T("You stopped this run. Nothing was changed.", "Bu çalışmayı durdurdunuz. Hiçbir şey değişmedi.") : taskErrorText(str(run, "error", "")))
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                if let last = messages.last(where: { str($0, "sender", "") == "owner" }), versions.isEmpty == false {
+                    Button(T("Put my last message back to try again", "Yeniden denemek için son mesajımı geri getir")) { model.drafts[id] = str(last, "text", ""); writing = true }.buttonStyle(.link)
+                } else if versions.isEmpty, let card = t["card"] as? [String: Any], !card.isEmpty {
+                    Button(T("Start again", "Yeniden başlat")) { model.startJob(card) }.controlSize(.small)
+                }
+            }
+        }
+        if t["sources_changed"] as? Bool == true {
+            HStack {
+                Text(T("The sources of this task changed since they were read.", "Bu görevin kaynakları okunduktan sonra değişti.")).font(.callout).foregroundStyle(.orange)
+                Button(T("Check again", "Yeniden kontrol et")) { model.recheckSources() }.controlSize(.small).disabled(model.threadActive)
+            }
+        } else if t["sources_gone"] as? Bool == true {
+            Text(T("Your notes no longer ask for this task. Its drafts stay here.", "Notlarınız artık bu görevi gerektirmiyor. Taslakları burada kalır.")).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+    var composer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !versions.isEmpty {
+                let shown = model.shownVersion(t), active = Int(num(t, "active_version"))
+                HStack(spacing: 6) {
+                    Label("v\(shown)",systemImage:"doc.text").font(.caption.weight(.medium))
+                        .foregroundStyle(shown == active ? Desk.green : Color.orange)
+                        .help(T("The assistant will use v\(shown)", "Asistan v\(shown) üzerinde çalışacak"))
+                    Spacer(minLength: 2)
+                    ForEach([(T("Shorten", "Kısalt"), T("Make it shorter.", "Daha kısa yaz.")),
+                             (T("More formal", "Daha resmi yaz"), T("Make it more formal.", "Daha resmi yaz.")),
+                             (T("Explain the sources", "Kaynakları açıkla"), T("Which sources is this draft based on, and what does each say?", "Bu taslak hangi kaynaklara dayanıyor, her biri ne diyor?"))], id: \.0) { chip in
+                        Button {
+                            let prior = model.drafts[id] ?? ""
+                            model.drafts[id] = prior.isEmpty ? chip.1 : prior + " " + chip.1
+                            writing = true
+                        } label: {
+                            Text(chip.0).font(.caption).padding(.horizontal,9).padding(.vertical,5).background(Desk.fog,in:Capsule()).overlay(Capsule().stroke(Desk.rule))
+                        }.buttonStyle(.plain)
+                            .help(T("Puts this into the box; change it before you send.", "Bunu kutuya getirir; göndermeden önce değiştirebilirsiniz."))
+                    }
+                }
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(T("Ask about this task or request a change…", "Görevi sor veya bir değişiklik iste…"), text: text, axis: .vertical)
+                    .lineLimit(1...4).textFieldStyle(.plain).font(.system(size:14)).padding(.vertical,5).focused($writing)
+                    .onSubmit { if canSend { model.sendMessage() } }
+                    .onKeyPress(keys: [.return]) { press in
+                        guard press.modifiers.contains(.shift) else { return .ignored }   // Return sends; Shift+Return is a new line
+                        model.drafts[id] = (model.drafts[id] ?? "") + "\n"
+                        return .handled
+                    }
+                    .accessibilityLabel(T("Message to the assistant", "Asistana mesaj"))
+                Button { model.sendMessage() } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size:30)) }
+                    .buttonStyle(.plain).foregroundStyle(canSend ? Desk.green : Color.secondary.opacity(0.45)).disabled(!canSend)
+                    .help(T("Send (Return)", "Gönder (Return)")).accessibilityLabel(T("Send", "Gönder"))
+            }.padding(.leading,14).padding(.trailing,9).padding(.vertical,10)
+             .background(Desk.paper,in:RoundedRectangle(cornerRadius:16))
+             .overlay(RoundedRectangle(cornerRadius:16).stroke(writing ? Desk.green : Color.secondary.opacity(0.32)))
+             .shadow(color:Color.black.opacity(0.045),radius:6,y:2)
+            if let refused = model.sendErrors[id] {
+                Text(taskErrorText(refused)).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if model.threadActive && !(model.drafts[id] ?? "").isEmpty {
+                Text(T("Kept here; send it when the assistant is done. It is not sent by itself.", "Burada duruyor; asistan bitirince gönderin. Kendiliğinden gönderilmez.")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct TaskMessage: View {
+    @ObservedObject var model: Model
+    let m: [String: Any]
+    var refs: [String] { m["refs"] as? [String] ?? [] }
+    var body: some View {
+        let sender = str(m, "sender", ""), type = str(m, "type", ""), id = str(model.thread, "id", "")
+        if sender == "carry" {
+            Text(note(type)).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        } else if sender == "owner" {
+            HStack { Spacer(minLength: 60); bubble(Desk.selected, trailing: true) { Text(str(m, "text", "")).textSelection(.enabled) } }
+        } else {
+            HStack {
+                bubble(Desk.fog, trailing: false) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let n = m["version"] as? Int {
+                            Button { model.pickedVersion[id] = n == Int(num(model.thread, "active_version")) ? nil : n; model.comparison = [:] } label: {
+                                Label(T("Draft v\(n) is ready", "Taslak v\(n) hazır"), systemImage: "doc.text").font(.callout.weight(.semibold))
+                            }.buttonStyle(.link)
+                        }
+                        if !str(m, "text", "").isEmpty { Text(str(m, "text", "")).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                        if type == "question" {
+                            FlowLayout(spacing: 6) {
+                                ForEach(m["options"] as? [String] ?? [], id: \.self) { option in
+                                    Button(option) { model.drafts[id] = option }.controlSize(.small)
+                                }
+                            }
+                        }
+                        if !refs.isEmpty {
+                            FlowLayout(spacing: 5) {
+                                ForEach(refs, id: \.self) { ref in
+                                    Button { model.showSources = true } label: {
+                                        Text(sourceName(ref)).font(.caption).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 2).background(Color.secondary.opacity(0.14)).clipShape(Capsule())
+                                    }.buttonStyle(.plain).help(T("Show this source", "Bu kaynağı göster"))
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(minLength: 60)
+            }
+        }
+    }
+    /// A ref means what it meant when the message was written: it is looked up in that snapshot.
+    func sourceName(_ ref: String) -> String {
+        let snaps = model.thread["snapshots"] as? [[String: Any]] ?? []
+        let snap = snaps.first { Int(num($0, "id")) == Int(num(m, "snapshot")) } ?? snaps.last ?? [:]
+        let source = (snap["sources"] as? [[String: Any]] ?? []).first { str($0, "ref", "") == ref }
+        return source.map { ref + " · " + suggestionSourceLabel($0) } ?? ref
+    }
+    func note(_ type: String) -> String {
+        let n = Int(num(m, "version")), from = (m["options"] as? [String] ?? []).first ?? ""
+        switch type {
+        case "restored": return T("You restored v\(from); it is now v\(n).", "v\(from) sürümünü geri yüklediniz; artık v\(n).") + "  " + clockLabel(num(m, "at"))
+        case "edited": return T("Your edit of v\(from) was saved as v\(n).", "v\(from) üzerindeki düzenlemeniz v\(n) olarak kaydedildi.") + "  " + clockLabel(num(m, "at"))
+        case "sources_updated": return T("The sources were read again.", "Kaynaklar yeniden okundu.") + "  " + clockLabel(num(m, "at"))
+        default: return clockLabel(num(m, "at"))
+        }
+    }
+    func bubble<Content: View>(_ color: Color, trailing: Bool, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: trailing ? .trailing : .leading, spacing: 3) {
+            content().padding(.horizontal, 12).padding(.vertical, 8).background(color).clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(clockLabel(num(m, "at"))).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Opened when asked for: the passages this task rests on, under the refs they had, and what
+/// happened when. Not a fourth column.
+struct TaskSources: View {
+    @ObservedObject var model: Model
+    var snapshots: [[String: Any]] { model.thread["snapshots"] as? [[String: Any]] ?? [] }
+    var timeline: [[String: Any]] { model.thread["timeline"] as? [[String: Any]] ?? [] }
+    func field(_ key: String) -> String {
+        switch key {
+        case "next_action": return T("Next step", "Sıradaki adım")
+        case "waiting_on": return T("Waiting for", "Beklenen")
+        case "review_by": return T("Review day", "Gözden geçirme tarihi")
+        case "due_day": return T("Due", "Teslim")
+        case "open_check": return T("Open box", "Açık madde")
+        default: return key
+        }
+    }
+    func event(_ e: [String: Any]) -> String {
+        let n = Int(num(e, "version"))
+        switch str(e, "kind", "") {
+        case "queued": return T("Queued", "Sıraya alındı")
+        case "running": return T("Run started", "Çalışma başladı")
+        case "assistant_started": return T("Assistant started", "Asistan başlatıldı")
+        case "ready": return T("Run finished", "Çalışma bitti")
+        case "failed": return T("Run failed", "Çalışma başarısız oldu")
+        case "stopped": return T("Stopped by you", "Siz durdurdunuz")
+        case "interrupted": return T("Run was cut off", "Çalışma kesildi")
+        case "version_run": return T("v\(n) made by the assistant", "v\(n) asistan tarafından hazırlandı")
+        case "version_restore": return T("v\(n) restored from v\(Int(num(e, "parent")))", "v\(n), v\(Int(num(e, "parent"))) sürümünden geri yüklendi")
+        case "version_owner": return T("v\(n) saved from your edit", "v\(n) düzenlemenizden kaydedildi")
+        default: return str(e, "kind", "")
+        }
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(T("Sources", "Kaynaklar")).font(.headline)
+                if let current = snapshots.last {
+                    let sources = current["sources"] as? [[String: Any]] ?? []
+                    ForEach(sources.indices, id: \.self) { i in
+                        let src = sources[i], open = src["available"] as? Bool != false
+                        VStack(alignment: .leading, spacing: 5) {
+                            Button { openWork(model, src) } label: {
+                                Text(str(src, "ref", "") + " · " + suggestionSourceLabel(src)).font(.callout.weight(.semibold)).multilineTextAlignment(.leading)
+                            }.buttonStyle(.plain).help(T("Open", "Aç"))
+                            if !open { Text(T("No longer open to this task; it is not sent to the assistant.", "Artık bu göreve açık değil; asistana gönderilmez.")).font(.caption).foregroundStyle(.orange) }
+                            ForEach((src["passages"] as? [[String: Any]] ?? []).indices, id: \.self) { j in
+                                let p = (src["passages"] as? [[String: Any]] ?? [])[j]
+                                VStack(alignment: .leading, spacing: 2) {
+                                    if !str(p, "field", "").isEmpty { Text(field(str(p, "field", ""))).font(.caption2).foregroundStyle(.secondary) }
+                                    Text(str(p, "text", "")).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                    if !str(p, "quote", "").isEmpty && str(p, "quote", "") != str(p, "text", "") {
+                                        Text("“" + str(p, "quote", "") + "”").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.secondary.opacity(0.07)).clipShape(RoundedRectangle(cornerRadius: 8)).opacity(open ? 1 : 0.5)
+                            }
+                        }
+                    }
+                    if snapshots.count > 1 {
+                        Text(T("The sources were read \(snapshots.count) times; an earlier answer keeps the sources it was given.", "Kaynaklar \(snapshots.count) kez okundu; önceki bir yanıt, o zaman verilen kaynaklarını korur.")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Divider()
+                Text(T("History", "Geçmiş")).font(.headline)
+                ForEach(timeline.indices, id: \.self) { i in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(clockLabel(num(timeline[i], "at"))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(event(timeline[i])).font(.callout)
+                    }
+                }
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Settings › General: whether the owner's assistant may read short passages to propose more,
+/// with what is sent and what it costs said plainly, and a way to forget what was turned down.
+struct SuggestionSettings: View {
+    @ObservedObject var model: Model
+    var less: [String: Any] { model.suggestionSettings["less"] as? [String: Any] ?? [:] }
+    var body: some View {
+        GroupBox(T("Suggestions on Home", "Ana sayfadaki öneriler")) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(T("Carry finds work it can prepare from your own notes with rules that run on this Mac: accepted meeting and chat items, your project notes and the Trello cards you chose. Nothing leaves this Mac for that.",
+                       "Carry, hazırlayabileceği işleri kendi notlarınızdan, bu Mac'te çalışan kurallarla bulur: kabul ettiğiniz toplantı ve sohbet maddeleri, proje notlarınız ve seçtiğiniz Trello kartları. Bunun için bu Mac'ten hiçbir şey çıkmaz.")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle(T("Let my assistant read changed projects and propose more", "Asistanım değişen projelerimi okuyup ek öneri çıkarsın"),
+                       isOn: Binding(get: { model.modelDiscovery }, set: { model.setModelDiscovery($0) }))
+                Text(T("When on: for a project whose notes changed, up to 12 short passages (items you accepted and the project note's next step, wait and review day) go to your own Claude Code, once for each change. Only your own notes folder, never your team's; no tools, nothing is written or sent. Each reading is one short request on your Claude subscription. When off, no passage is sent and the rules keep working.",
+                       "Açıkken: notları değişen bir proje için en fazla 12 kısa pasaj (kabul ettiğiniz maddeler ve proje notunun sıradaki adımı, beklediği şey ve gözden geçirme tarihi) kendi Claude Code'unuza gider; her değişiklik için bir kez. Yalnızca kendi not klasörünüz, ekibinizinki asla; araç yok, bir şey yazılmaz ya da gönderilmez. Her okuma, Claude aboneliğinizden kısa bir istek harcar. Kapalıyken hiçbir pasaj gönderilmez ve kurallar çalışmaya devam eder.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Divider()
+                if !less.isEmpty {
+                    Text(T("You asked for fewer: ", "Daha az göster dedikleriniz: ") + less.keys.sorted().map { "\(suggestionKindName($0)) (\(Int(num(less, $0))))" }.joined(separator: ", ")).font(.caption)
+                }
+                HStack {
+                    Button(T("Reset suggestion preferences", "Öneri tercihlerini sıfırla")) { model.resetSuggestionPreferences() }
+                    Text(T("Brings back what you turned down or snoozed. Only the reason and the kind were kept, never the text.", "Önermeyin dediklerinizi ve ertelediklerinizi geri getirir. Yalnızca neden ve tür saklanmıştı, metin asla.")).font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -3961,6 +4917,7 @@ struct GeneralSettings: View {
                         Text(T("Recaps of your chats and meetings are written in this language. Saved as soon as you pick.", "Sohbet ve toplantı özetleri bu dilde yazılır. Seçtiğiniz an kaydedilir.")).font(.caption).foregroundStyle(.secondary)
                     }.padding(12).frame(maxWidth: 520, alignment: .leading)
                 }
+                SuggestionSettings(model: model)
                 GroupBox(T("Help", "Yardım")) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(T("New here, or setting up another Mac? The setup guide walks you through notes and assistants again. Nothing you already have is removed.",
@@ -6374,27 +7331,43 @@ struct ContentView: View {
     @StateObject private var model = Model()
     private let ticks = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     @Environment(\.openWindow) private var openWindow
-    let pages = [("Overview", "house"), ("Projects", "square.stack.3d.up"), ("Review", "checkmark.circle"), ("Meetings", "waveform"), ("Vault", "books.vertical"), ("Graph", "circle.hexagongrid"), ("Search", "magnifyingglass")]
+    let pages = [("Tasks", "rectangle.split.2x1"), ("Overview", "calendar"), ("Projects", "square.stack.3d.up"), ("Review", "checkmark.circle"), ("Meetings", "waveform"), ("Vault", "books.vertical"), ("Graph", "circle.hexagongrid"), ("Search", "magnifyingglass")]
     var body: some View {
         Group { if model.onboarding { Onboarding(model: model) } else {
         NavigationSplitView {
             VStack(alignment: .leading) {
                 HStack(spacing: 10) {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
-                    Text(L("Carry")).font(.title.bold())
+                    Text(L("Carry")).font(.system(size:26,weight:.semibold,design:.serif))
                 }.padding(20)
-                List(selection: $model.page) {
-                    ForEach(pages, id: \.0) { item in
-                        Label(pageName(item.0), systemImage: item.1).tag(item.0).padding(.vertical, 4)
-                            .badge(item.0 == "Review" ? model.reviewFiles.count + model.pendingReview : 0)
-                    }
-                }.listStyle(.sidebar)
+                ScrollView {
+                    VStack(alignment:.leading, spacing:4) {
+                        ForEach(pages, id: \.0) { item in
+                            if item.0 == "Meetings" {
+                                Divider().padding(.vertical,12)
+                                Text(T("LIBRARY","KÜTÜPHANE")).font(.system(size:10,weight:.semibold)).kerning(1).foregroundStyle(.secondary).padding(.horizontal,11).padding(.bottom,4)
+                            }
+                            let selected = model.page == item.0
+                            let count = item.0 == "Review" ? model.reviewFiles.count + model.pendingReview : item.0 == "Tasks" ? model.waitingThreads : 0
+                            Button { model.page = item.0 } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName:item.1).frame(width:19)
+                                    Text(pageName(item.0)).fontWeight(selected ? .semibold : .regular)
+                                    Spacer(minLength:0)
+                                    if count > 0 { Text(String(count)).font(.caption.monospacedDigit()).padding(.horizontal,5).background(Color.secondary.opacity(0.12),in:Capsule()) }
+                                }.padding(.horizontal,11).padding(.vertical,9)
+                                .foregroundStyle(selected ? Desk.green : Color.primary)
+                                .background(selected ? Desk.selected : .clear,in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }.padding(.horizontal,12)
+                }
                 ProfileButton(model: model).padding(.horizontal, 14).padding(.top, 8)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(T("PILOT · LOCAL", "PİLOT · YEREL")).fontWeight(.semibold)
                     if let version = versionLabel { Text(version) }
                 }.font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 20).padding(.top, 4)
-            }.navigationSplitViewColumnWidth(min: 190, ideal: 205)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Desk.paper).navigationSplitViewColumnWidth(min: 175, ideal: 190, max: 245)
         } detail: {
             VStack(spacing: 0) {
                 if !model.error.isEmpty { banner(model.error, color: .red) }
@@ -6406,6 +7379,7 @@ struct ContentView: View {
                     switch model.page {
                     case "Vault": VaultView(model: model)
                     case "Projects": ProjectsView(model: model)
+                    case "Tasks": TasksView(model: model)
                     case "Graph": GraphView(model: model)
                     case "Search": Search(model: model).disabled(model.busy)
                     case "Review": ReviewView(model: model).onAppear { model.leaveReadOnlyVault() }
@@ -6427,7 +7401,7 @@ struct ContentView: View {
                     Spacer()
                     if !model.vault.isEmpty { Text(str(model.vault, "root")).lineLimit(1).truncationMode(.head) }
                 }.frame(height: 16).font(.caption).foregroundStyle(.secondary).padding(10)
-            }.navigationTitle(pageName(model.page)).toolbar {
+            }.tint(Desk.green).navigationTitle(pageName(model.page)).toolbar {
                 Button(L("Refresh"), systemImage: "arrow.clockwise") { model.refresh() }.disabled(model.busy || model.workspace.isEmpty)
             }
         } } }.environment(\.locale, Lang.locale).frame(minWidth: 1020, minHeight: 680)
