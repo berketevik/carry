@@ -170,6 +170,8 @@ class Bridge:
         self.vault_plans = {}
         self.login = None
         self.trello_login = None
+        self.jobs = {}  # run id: the runner this bridge started, to tell a finished one from a live one
+        self.background = {}  # the assistant's look at changed projects, when this bridge started it
 
     def dispatch(self, request):
         if not isinstance(request, dict) or not isinstance(request.get('action'), str):
@@ -226,6 +228,62 @@ class Bridge:
             from . import work
             work.mark_done(ws, request.get('done'))
             return work.build(ws)
+        if action in ('suggestions', 'job_start', 'job_status', 'job_cancel', 'job_result', 'suggestion_snooze', 'suggestion_hide',
+                      'suggestion_feedback', 'suggestion_edit', 'suggestion_settings', 'suggestion_preferences_reset', 'suggestions_discover'):
+            # Start records the run and returns its id at once; the assistant runs in a process
+            # of its own (`agent_runner`), so this bridge never waits for it. `suggestions` only
+            # reads; the assistant's own look at changed projects is asked for apart from it
+            # (`suggestions_discover`), on launch, a new day or a Review decision.
+            from . import discovery, jobs, suggestions
+            if action == 'job_start':
+                return suggestions.start(ws, request.get('suggestion'), request.get('version'), self.jobs)
+            if action == 'job_status':
+                return jobs.status(ws.state_dir, request.get('run'), self.jobs)
+            if action == 'job_cancel':
+                return jobs.cancel(ws.state_dir, request.get('run'), self.jobs)
+            if action == 'job_result':
+                return jobs.result(ws.state_dir, request.get('run'))
+            if action == 'suggestions_discover':
+                return discovery.begin(ws, self.background)
+            if action == 'suggestion_snooze':
+                suggestions.snooze(ws, request.get('suggestion'))
+            if action == 'suggestion_hide':
+                jobs.hide(ws.state_dir, request.get('suggestion'), request.get('version'))
+            if action == 'suggestion_feedback':
+                suggestions.feedback(ws, request.get('suggestion'), request.get('version'), request.get('reason'))
+            if action == 'suggestion_edit':
+                suggestions.edit(ws, request.get('suggestion'), request.get('options'))
+            if action == 'suggestion_settings':
+                discovery.save_settings(ws.state_dir, request.get('model_discovery'))
+            if action == 'suggestion_preferences_reset':
+                jobs.reset_preferences(ws.state_dir)
+            return suggestions.build(ws, procs=self.jobs)
+        if action in ('thread_list', 'thread_get', 'thread_send', 'thread_archive', 'thread_recheck', 'version_get', 'version_restore',
+                      'version_save', 'version_compare'):
+            # Tasks: a suggestion the owner started, with its talk and its drafts. `thread_send`
+            # records the message and its run and returns at once; `job_status` and `job_cancel`
+            # follow and stop that run as they do a first draft.
+            from . import threads
+            thread = request.get('thread')
+            if action == 'thread_list':
+                return threads.listing(ws.state_dir, request.get('show') or 'all', request.get('query') or '',
+                                       request.get('limit'), request.get('offset'), self.jobs)
+            if action == 'thread_send':
+                return threads.post(ws, thread, request.get('text'), request.get('client_id'), request.get('version'), self.jobs)
+            if action == 'version_get':
+                return threads.version(ws.state_dir, thread, request.get('version'))
+            if action == 'version_compare':
+                return threads.compare(ws.state_dir, thread, request.get('older'), request.get('newer'))
+            if action == 'thread_archive':
+                threads.archive(ws.state_dir, thread, request.get('archived'), self.jobs)
+            if action == 'version_restore':
+                threads.restore(ws.state_dir, thread, request.get('version'))
+            if action == 'version_save':
+                threads.save(ws.state_dir, thread, request.get('text'), request.get('version'))
+            if action == 'thread_recheck':
+                threads.refresh_sources(ws, thread)
+            return threads.view(ws, thread, self.jobs, before=request.get('before'), limit=request.get('limit'),
+                                mark_read=request.get('mark_read') is not False)
         if action == 'trello_login':
             from . import profile
             # A new click replaces the waiting one, which frees the port first.

@@ -1,0 +1,1383 @@
+[
+ {
+  "name": "a project waits for an approval",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ],
+  "first": [
+   "follow_up",
+   "Atlas"
+  ]
+ },
+ {
+  "name": "the approval arrived, no figures to work from",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Fiyat onayı geldi",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "the approval arrived and old and new prices are in the notes",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Fiyat onayı geldi",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ],
+     [
+      "olgu",
+      "Eski teklif 100000 TL idi",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ],
+     [
+      "olgu",
+      "Yeni teklif 120000 TL olarak geldi",
+      "Atlas",
+      "Karşı taraf",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "commitment",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "\"has not arrived\" does not end the wait",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Fiyat onayı henüz gelmedi",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "\"if it arrives\" does not end the wait",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Fiyat onayı gelirse bütçe güncellenecek",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "the same words about another project do not end the wait",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   },
+   {
+    "path": "notes/Borealis.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Fiyat onayı geldi",
+      "Borealis",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "the owner marked the wait done",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "done": [
+   [
+    "haftalik",
+    "Tedarikçiden fiyat onayı bekliyoruz"
+   ]
+  ],
+  "expect": []
+ },
+ {
+  "name": "an item not decided in Review is no evidence",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      null
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "a rejected item is no evidence",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "skipped"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "an item the owner was unsure of is no evidence",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "unsure"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "a draft project note alone commits to nothing",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "status: draft\nwaiting_on: \"Tedarikçinin fiyat onayı\""
+   }
+  ],
+  "recaps": [],
+  "expect": []
+ },
+ {
+  "name": "a project note that waits for something",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "waiting_on: \"Tedarikçinin fiyat onayı\""
+   }
+  ],
+  "recaps": [],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "the owner said they would send it",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Toplantıdan sonra tabloyu ben yollarım",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "commitment",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "someone else will send it",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tabloyu Ece yollar",
+      "Atlas",
+      "Karşı taraf",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "\"we could send it\" is no promise",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tabloyu yollayabiliriz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "a promise called off later",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Toplantıdan sonra tabloyu ben yollarım",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "karar",
+      "Tabloyu yollama işi iptal edildi",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "two decisions give different days",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "ilk",
+    "day": -9,
+    "items": [
+     [
+      "karar",
+      "Lansman 12 Ocak'ta yapılacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "karar",
+      "Lansman 19 Ocak'ta yapılacak",
+      "Atlas",
+      "Karşı taraf",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "decision_compare",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "the newer decision says it replaces the older",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "ilk",
+    "day": -9,
+    "items": [
+     [
+      "karar",
+      "Lansman 12 Ocak'ta yapılacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "karar",
+      "Lansman 12 Ocak yerine 19 Ocak'ta yapılacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "the same decision said twice",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "ilk",
+    "day": -9,
+    "items": [
+     [
+      "karar",
+      "Lansman 12 Ocak'ta yapılacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "karar",
+      "Lansman tarihi 12 Ocak olarak yapılacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "a review day passed with boxes still open",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "review_by: {day:-2}",
+    "body": "- [ ] Sözleşme imzası\n- [x] Teklif\n"
+   }
+  ],
+  "recaps": [],
+  "expect": [
+   [
+    "risk_review",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "a review day far away",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "review_by: {day:20}",
+    "body": "- [ ] Sözleşme imzası\n"
+   }
+  ],
+  "recaps": [],
+  "expect": []
+ },
+ {
+  "name": "a finished project that still has a waiting item",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "stage: done"
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "two projects with the same name: the item joins neither",
+  "efforts": [
+   {
+    "path": "notes/musteri-a/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   },
+   {
+    "path": "notes/musteri-b/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    ""
+   ]
+  ]
+ },
+ {
+  "name": "the same sentence in two projects stays two pieces of work",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   },
+   {
+    "path": "notes/Borealis.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "a",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "b",
+    "day": -2,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Borealis",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ],
+   [
+    "follow_up",
+    "Borealis"
+   ]
+  ]
+ },
+ {
+  "name": "a card due tomorrow with an accepted item",
+  "efforts": [],
+  "cards": [
+   {
+    "name": "Rapor teslimi",
+    "code": "AbC123",
+    "number": 213,
+    "due": 1
+   }
+  ],
+  "recaps": [
+   {
+    "name": "m",
+    "day": -2,
+    "items": [
+     [
+      "açık iş",
+      "Kart #213 için ölçüm tablosu hazırlanacak",
+      null,
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "status_summary",
+    ""
+   ]
+  ]
+ },
+ {
+  "name": "a card number two boards share links nothing",
+  "efforts": [],
+  "cards": [
+   {
+    "name": "Rapor",
+    "code": "AbC123",
+    "number": 90,
+    "due": 1
+   },
+   {
+    "name": "Sunum",
+    "code": "QqQ111",
+    "number": 90,
+    "due": 1,
+    "board": "Müşteri B"
+   }
+  ],
+  "recaps": [
+   {
+    "name": "m",
+    "day": -2,
+    "items": [
+     [
+      "açık iş",
+      "Kart #90 için ölçüm tablosu hazırlanacak",
+      null,
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "an overdue card with an open item",
+  "efforts": [],
+  "cards": [
+   {
+    "name": "Rapor teslimi",
+    "code": "AbC123",
+    "number": 213,
+    "due": -3
+   }
+  ],
+  "recaps": [
+   {
+    "name": "m",
+    "day": -5,
+    "items": [
+     [
+      "açık iş",
+      "Kart #213 için ölçüm tablosu hazırlanacak",
+      null,
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "risk_review",
+    ""
+   ]
+  ]
+ },
+ {
+  "name": "four pieces of work: three shown, the strongest first",
+  "efforts": [
+   {
+    "path": "notes/P1.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\"\npriority: high"
+   },
+   {
+    "path": "notes/P2.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   },
+   {
+    "path": "notes/P3.md",
+    "front": ""
+   },
+   {
+    "path": "notes/P4.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "a",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Onay bekliyoruz ajanstan",
+      "P1",
+      "Ben",
+      "accepted"
+     ],
+     [
+      "açık iş",
+      "Hukuktan sözleşme bekleniyor",
+      "P2",
+      "Ben",
+      "accepted"
+     ],
+     [
+      "açık iş",
+      "Muhasebeden bütçe bekleniyor",
+      "P3",
+      "Ben",
+      "accepted"
+     ],
+     [
+      "açık iş",
+      "Ajanstan görsel bekleniyor",
+      "P4",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "b",
+    "day": -2,
+    "items": [
+     [
+      "açık iş",
+      "Muhasebeden bütçe onayı da bekleniyor",
+      "P3",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "P1"
+   ],
+   [
+    "follow_up",
+    "P2"
+   ],
+   [
+    "follow_up",
+    "P3"
+   ]
+  ],
+  "first": [
+   "follow_up",
+   "P1"
+  ]
+ },
+ {
+  "name": "nothing to go on",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [],
+  "expect": []
+ },
+ {
+  "name": "waiting for something with no project",
+  "efforts": [],
+  "recaps": [
+   {
+    "name": "m",
+    "day": -1,
+    "items": [
+     [
+      "açık iş",
+      "Muhasebeden fatura onayı bekleniyor",
+      null,
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    ""
+   ]
+  ]
+ },
+ {
+  "name": "a decision of another project does not disagree",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   },
+   {
+    "path": "notes/Borealis.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "ilk",
+    "day": -9,
+    "items": [
+     [
+      "karar",
+      "Lansman 12 Ocak'ta yapılacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "karar",
+      "Lansman 19 Ocak'ta yapılacak",
+      "Borealis",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "\"is not approved\" does not end the wait",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "s0",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Fiyat onayı onaylandı değil, tedarikçi hâlâ inceliyor",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "a question does not end the wait",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "s0",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Fiyat onayı geldi mi diye soruldu",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "\"has not arrived\" in English does not end the wait",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "open item",
+      "We are waiting for the price approval",
+      "Atlas",
+      "Me",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "s0",
+    "day": -1,
+    "items": [
+     [
+      "fact",
+      "The price approval hasn't arrived",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "the owner will prepare it, said in the meeting in English",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "open item",
+      "I'll send the table after the meeting",
+      "Atlas",
+      "Me",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "commitment",
+    "Atlas"
+   ]
+  ]
+ },
+ {
+  "name": "a sentence that ends in a noun is no promise",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden istenecek indirim",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "\"the new design\" is no promise either",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Ajansla konuşulacak yeni tasarım",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "the same amount written two ways is one decision",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "ilk",
+    "day": -9,
+    "items": [
+     [
+      "karar",
+      "Bütçe üst sınırı 120.000 TL olacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "son",
+    "day": -1,
+    "items": [
+     [
+      "karar",
+      "Bütçe üst sınırı 120000 TL olarak kalacak",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "limit: a promise not said as \"I will\"",
+  "limit": "a person would expect a commitment card",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": ""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Sunum taslağını cuma günü paylaşmak lazım",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "limit: waiting said without the word",
+  "limit": "a person would expect a follow-up card",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçinin fiyat onayı hâlâ çıkmadı",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": []
+ },
+ {
+  "name": "limit: an arrival said in other words",
+  "limit": "a person would expect the follow-up to go",
+  "efforts": [
+   {
+    "path": "notes/Atlas.md",
+    "front": "next_action: \"Teklif netleşince bütçeyi güncelle\""
+   }
+  ],
+  "recaps": [
+   {
+    "name": "haftalik",
+    "day": -3,
+    "items": [
+     [
+      "açık iş",
+      "Tedarikçiden fiyat onayı bekliyoruz",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   },
+   {
+    "name": "sonraki",
+    "day": -1,
+    "items": [
+     [
+      "olgu",
+      "Tedarikçi fiyatları onaylayıp gönderdi",
+      "Atlas",
+      "Ben",
+      "accepted"
+     ]
+    ]
+   }
+  ],
+  "expect": [
+   [
+    "follow_up",
+    "Atlas"
+   ]
+  ]
+ }
+]
